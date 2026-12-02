@@ -4,6 +4,17 @@
 
 ## Unreleased
 
+### 적대 리뷰 반영
+
+- 키 노출 경로 차단: 키 헤더는 `httpx.Auth`(값 없는 repr)가 요청 직전에 붙인다 — 라이브러리 frame 지역 변수에 평문 헤더
+  dict가 없다. 네트워크·상태 오류는 `except` 밖에서 올려 `__context__`/`__cause__`가 None(httpx 예외의 `.request` 헤더가
+  사슬로 새지 않음). 오류 본문을 담은 지역 변수도 올리기 전에 지운다. 시험: `repr(e)`·`e.__context__`·라이브러리 traceback
+  frame 지역 변수 어디에도 키가 없다.
+- 모든 `PlacesApi*` 예외가 pickle된다(`PlacesApiSchemaDriftError` 키워드 인자 기본값).
+- 네이버 좌표: `0`/`0`은 좌표 없음, 두 값의 형식이 다르면 파싱 오류, 변환 결과가 한국 범위(경도 124~132, 위도 33~39.5)
+  밖이면 파싱 오류. `naver_mapxy_to_wgs84`는 좌표 없음에 None을 돌려준다.
+- 네이버 지역 검색 분류·설명·지번·도로명 주소도 제목과 같이 `<b>` 제거·HTML 엔터티 해제(원문은 `raw`).
+
 ### 실응답 검증과 미검증 표
 
 - 2026-12-02 n150에서 실키 live 시험(`pytest -m live`, `1d74562`): 카카오 키워드·주소, 네이버 지역 검색, 구글 Text Search

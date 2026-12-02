@@ -275,6 +275,7 @@ class KakaoLocalClient:
         self._http = HttpTransport(
             provider=PROVIDER,
             secrets=(self._key,),
+            auth_headers={"Authorization": f"KakaoAK {self._key}"},
             extract_error=_kakao_error,
             http_client=http_client,
             timeout=timeout,
@@ -293,10 +294,6 @@ class KakaoLocalClient:
 
     async def aclose(self) -> None:
         await self._http.aclose()
-
-    @property
-    def _headers(self) -> dict[str, str]:
-        return {"Authorization": f"KakaoAK {self._key}"}
 
     async def search_keyword(
         self,
@@ -333,7 +330,7 @@ class KakaoLocalClient:
             "sort": sort,
         }
         body = await self._http.request_json(
-            "GET", self._base_url + KEYWORD_PATH, headers=self._headers, params=params
+            "GET", self._base_url + KEYWORD_PATH, params=params
         )
         return parse_keyword_response(body, schema_drift=self.schema_drift)
 
@@ -355,7 +352,7 @@ class KakaoLocalClient:
         _check_range("size", size, 1, 30)
         params = {"query": query, "analyze_type": analyze_type, "page": page, "size": size}
         body = await self._http.request_json(
-            "GET", self._base_url + ADDRESS_PATH, headers=self._headers, params=params
+            "GET", self._base_url + ADDRESS_PATH, params=params
         )
         return parse_address_response(body, schema_drift=self.schema_drift)
 

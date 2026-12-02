@@ -70,6 +70,42 @@ def test_legacy_katec_coordinates_are_converted() -> None:
     assert item.lat == pytest.approx(37.566497062636536, abs=1e-7)
 
 
+def test_zero_coordinates_are_missing_and_mixed_format_is_parse_error() -> None:
+    body = load("naver_local.json")
+    body["items"][0]["mapx"] = body["items"][0]["mapy"] = "0"
+    item = parse_local_search_response(body).items[0]
+    assert (item.lon, item.lat, item.coord_system) == (None, None, None)
+    assert item.to_place().lon is None
+    body["items"][0]["mapx"], body["items"][0]["mapy"] = "1290104393", "552080"
+    with pytest.raises(PlacesApiParseError, match="disagree") as info:
+        parse_local_search_response(body)
+    assert info.value.__context__ is None
+
+
+def test_outside_korea_is_parse_error() -> None:
+    body = load("naver_local.json")
+    body["items"][0]["mapx"] = "1390000000"
+    with pytest.raises(PlacesApiParseError, match="outside Korea"):
+        parse_local_search_response(body)
+
+
+def test_text_fields_are_unescaped_consistently() -> None:
+    body = load("naver_local.json")
+    item = body["items"][0]
+    item.update(
+        category="카페,디저트&gt;베이커리",
+        description="<b>감천</b> 빵&amp;커피",
+        address="부산 사하구 감천동 1-14 A&amp;B빌딩",
+        roadAddress="부산 사하구 감내2로 203 A&amp;B빌딩",
+    )
+    parsed = parse_local_search_response(body).items[0]
+    assert parsed.category == "카페,디저트>베이커리"
+    assert parsed.description == "감천 빵&커피"
+    assert parsed.address == "부산 사하구 감천동 1-14 A&B빌딩"
+    assert parsed.road_address == "부산 사하구 감내2로 203 A&B빌딩"
+    assert parsed.raw["address"].endswith("A&amp;B빌딩")  # 원문 보존
+
+
 def test_clean_title() -> None:
     assert clean_naver_title("<b>A</b> &lt;B&gt; &quot;C&quot;") == "A <B> \"C\""
     assert clean_naver_title("<B></B>") is None

@@ -76,6 +76,7 @@ asyncio.run(main())
 | `provider` | `"kakao"` / `"naver"` / `"google"` | |
 | `id` | 카카오 장소 ID, 구글 place ID | **네이버 지역 검색은 None**(안정 ID 없음) |
 | `name` | 장소 이름 | 네이버는 `<b>` 태그를 지우고 HTML 엔터티를 푼 값. 원문은 `NaverLocalItem.title` |
+| | | 네이버 분류·설명·주소(지번·도로명)도 같은 규칙으로 엔터티를 풉니다(원문은 `raw`) |
 | `road_address` / `jibun_address` | 카카오·네이버 | 구글은 나뉜 주소가 없어 None |
 | `formatted_address` | 구글 | |
 | `lon` / `lat` | WGS84 도 | 네이버 `mapx`/`mapy`는 변환(아래) |
@@ -107,6 +108,8 @@ provider 모델에 그대로 있습니다.
 - KATEC: Bessel 타원체 횡축 메르카토르 역변환 + 3-변수 지심 평행이동(`towgs84=-146.43,507.89,681.46`).
   같은 정의의 pyproj 결과와 한국 전역에서 최대 6.3e-9도(1mm 미만) 차이(`tests/test_coords.py`).
 - 어느 쪽으로 읽었는지는 `NaverLocalItem.coord_system`(`"wgs84_e7"`/`"katec"`)에 남습니다.
+- `0`/`0`은 좌표 없음(None)입니다. 두 값이 다른 형식을 가리키거나, 변환 결과가 대략의 한국 범위(경도 124~132,
+  위도 33~39.5) 밖이면 `PlacesApiParseError` — 조용히 엉뚱한 좌표를 내지 않습니다.
 
 ## 오류
 
@@ -130,7 +133,9 @@ PlacesApiError
 소비자가 정합니다. 켜면 한도·5xx·네트워크 오류만 지수 대기로 다시 부르고 `Retry-After`를 따릅니다.
 
 키는 헤더로만 보내고(URL에 없음), 오류 메시지·`code`·`url`에서 키 문자열을 `<REDACTED>`로 바꿉니다.
-클라이언트 `repr`에도 키가 없습니다.
+클라이언트 `repr`에도 키가 없습니다. 키 헤더는 `httpx.Auth`가 요청 직전에 붙이므로 라이브러리 frame의 지역 변수에
+평문 헤더 dict가 없고(오류 수집기가 traceback 지역 변수를 repr해도 안전), 타입 예외는 `__context__`/`__cause__`가
+None이라 httpx 예외(요청 헤더를 품은 `.request`)가 예외 사슬로 새지 않습니다. 모든 예외는 pickle됩니다(다중 프로세스 작업자).
 
 ## 형식 변경 감지
 

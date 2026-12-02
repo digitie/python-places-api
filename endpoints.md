@@ -89,7 +89,9 @@
 | `roadAddress` | `road_address` | `road_address` |
 | `mapx` / `mapy` | `mapx`/`mapy`(원값), `lon`/`lat`, `coord_system` | `lon` / `lat` |
 
-`id`는 None(원천이 안정 ID를 주지 않음). 오류 코드 `010`(한도)·`012`(속도)는 `PlacesApiRateLimitError`.
+`id`는 None(원천이 안정 ID를 주지 않음). 원천은 문자열을 HTML로 보낸다 — `title`·`description`·`category`·`address`·`roadAddress`는
+`<b>` 태그를 지우고 HTML 엔터티를 푼 값으로 읽는다(`title` 원문은 모델 `title`, 전부 `raw`에). `mapx`/`mapy`가 `0`/`0`이면 좌표 없음,
+형식 불일치·한국 범위 밖이면 파싱 오류. 오류 코드 `010`(한도)·`012`(속도)는 `PlacesApiRateLimitError`.
 
 ## NCP Geocoding
 

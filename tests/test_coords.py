@@ -36,7 +36,7 @@ def test_katec_matches_pyproj_within_1e7_degree(
 
 def test_wgs84_e7_is_a_single_division_keeping_source_precision() -> None:
     point = naver_mapxy_to_wgs84(1290104393.0, 350986415.0)
-    assert point.system == "wgs84_e7"
+    assert point is not None and point.system == "wgs84_e7"
     # concierge가 써 온 mapx / 1e7과 비트 단위로 같다(값 의미 변화 없음).
     assert point.lon == 1290104393.0 / 1e7 == 129.0104393
     assert point.lat == 350986415.0 / 1e7 == 35.0986415
@@ -44,10 +44,37 @@ def test_wgs84_e7_is_a_single_division_keeping_source_precision() -> None:
 
 def test_katec_detected_by_magnitude() -> None:
     point = naver_mapxy_to_wgs84(309913.0, 552080.0)
-    assert point.system == "katec"
+    assert point is not None and point.system == "katec"
     assert point.lon == pytest.approx(126.97799765724326, abs=1e-7)
 
 
-def test_out_of_range_raises() -> None:
-    with pytest.raises(ValueError):
-        naver_mapxy_to_wgs84(9_000_000_000.0, 350986415.0)
+def test_zero_zero_is_missing() -> None:
+    assert naver_mapxy_to_wgs84(0.0, 0.0) is None
+
+
+def test_mixed_formats_raise() -> None:
+    with pytest.raises(ValueError, match="disagree"):
+        naver_mapxy_to_wgs84(1290104393.0, 552080.0)
+    with pytest.raises(ValueError, match="disagree"):
+        naver_mapxy_to_wgs84(0.0, 350986415.0)
+
+
+@pytest.mark.parametrize(
+    ("mapx", "mapy"),
+    [
+        (9_000_000_000.0, 350986415.0),  # 경도 900
+        (1390000000.0, 350986415.0),  # 경도 139(일본)
+        (1290104393.0, 400000000.0),  # 위도 40(북한 북부)
+        (1269780000.0, 329000000.0),  # 위도 32.9(제주 남쪽 바다)
+        (2_000_000.0 - 1, 552080.0),  # KATEC 범위 밖 → 한국 밖
+    ],
+)
+def test_outside_korea_bbox_raises(mapx: float, mapy: float) -> None:
+    with pytest.raises(ValueError, match="outside Korea"):
+        naver_mapxy_to_wgs84(mapx, mapy)
+
+
+def test_korea_extremes_pass() -> None:
+    dokdo = naver_mapxy_to_wgs84(1318695000.0, 372420000.0)
+    marado = naver_mapxy_to_wgs84(1262670000.0, 331140000.0)
+    assert dokdo is not None and marado is not None

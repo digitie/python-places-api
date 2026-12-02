@@ -179,6 +179,7 @@ class GooglePlacesClient:
         self._http = HttpTransport(
             provider=PROVIDER,
             secrets=(self._key,),
+            auth_headers={"X-Goog-Api-Key": self._key},
             extract_error=_google_error,
             http_client=http_client,
             timeout=timeout,
@@ -238,7 +239,6 @@ class GooglePlacesClient:
             "POST",
             self._base_url + TEXT_SEARCH_PATH,
             headers={
-                "X-Goog-Api-Key": self._key,
                 "X-Goog-FieldMask": ",".join(paths),
                 "Content-Type": "application/json",
             },

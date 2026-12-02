@@ -99,7 +99,11 @@ _GEOCODE_ADDRESS = RowSchema(
 
 
 def clean_naver_title(title: str | None) -> str | None:
-    """네이버 검색 제목의 ``<b>``/``</b>`` 강조 태그를 지우고 HTML 엔터티(``&amp;`` 등)를 푼다."""
+    """네이버 검색 문자열의 ``<b>``/``</b>`` 강조 태그를 지우고 HTML 엔터티(``&amp;`` 등)를 푼다.
+
+    네이버 검색 API는 문자열을 HTML로 보낸다. 제목뿐 아니라 분류·설명·주소에도 엔터티가 올 수
+    있어 :class:`NaverLocalItem`은 이 함수를 그 칸들에 똑같이 적용한다(원문은 ``raw``).
+    """
     if title is None:
         return None
     cleaned = html.unescape(_BOLD_TAG_RE.sub("", title)).strip()
@@ -114,11 +118,11 @@ class NaverLocalItem(BaseModel):
     title: str | None = Field(description="원문 제목(<b> 태그·HTML 엔터티 포함)")
     name: str | None = Field(description="태그를 지우고 엔터티를 푼 제목")
     link: str | None
-    category: str | None
-    description: str | None
+    category: str | None = Field(description="엔터티를 푼 분류")
+    description: str | None = Field(description="태그를 지우고 엔터티를 푼 설명")
     telephone: str | None = Field(description="원천이 2023년부터 비워 보낸다(대개 None)")
-    address: str | None = Field(description="지번 주소")
-    road_address: str | None = Field(description="도로명 주소(원천 키 roadAddress)")
+    address: str | None = Field(description="지번 주소(엔터티를 품)")
+    road_address: str | None = Field(description="도로명 주소(원천 키 roadAddress, 엔터티를 품)")
     mapx: float | None = Field(description="원천 mapx(형식은 coord_system)")
     mapy: float | None = Field(description="원천 mapy(형식은 coord_system)")
     lon: float | None = Field(description="WGS84 경도")
@@ -250,6 +254,7 @@ class NaverLocalSearchClient:
         self._http = HttpTransport(
             provider=SEARCH_PROVIDER,
             secrets=(self._id, self._secret),
+            auth_headers={"X-Naver-Client-Id": self._id, "X-Naver-Client-Secret": self._secret},
             extract_error=_naver_search_error,
             http_client=http_client,
             timeout=timeout,
@@ -285,7 +290,6 @@ class NaverLocalSearchClient:
         body = await self._http.request_json(
             "GET",
             self._base_url + LOCAL_SEARCH_PATH,
-            headers={"X-Naver-Client-Id": self._id, "X-Naver-Client-Secret": self._secret},
             params={"query": query, "display": display, "start": start, "sort": sort},
         )
         return parse_local_search_response(body, schema_drift=self.schema_drift)
@@ -321,6 +325,7 @@ class NaverCloudGeocodeClient:
         self._http = HttpTransport(
             provider=CLOUD_PROVIDER,
             secrets=self._secrets,
+            auth_headers={"X-NCP-APIGW-API-KEY-ID": self._key_id, "X-NCP-APIGW-API-KEY": self._key},
             extract_error=_ncp_error,
             http_client=http_client,
             timeout=timeout,
@@ -366,7 +371,6 @@ class NaverCloudGeocodeClient:
         body = await self._http.request_json(
             "GET",
             self._base_url + GEOCODE_PATH,
-            headers={"X-NCP-APIGW-API-KEY-ID": self._key_id, "X-NCP-APIGW-API-KEY": self._key},
             params=params,
         )
         return parse_geocode_response(body, schema_drift=self.schema_drift, secrets=self._secrets)
@@ -404,23 +408,26 @@ def parse_local_search_response(
         lon = lat = None
         system: NaverCoordSystem | None = None
         if mapx is not None and mapy is not None:
+            point = None
+            reason: str | None = None
             try:
                 point = naver_mapxy_to_wgs84(mapx, mapy)
             except ValueError as exc:
-                raise PlacesApiParseError(
-                    f"{where} items: {exc}", provider=SEARCH_PROVIDER
-                ) from None
-            lon, lat, system = point.lon, point.lat, point.system
+                reason = str(exc)
+            if reason is not None:
+                raise PlacesApiParseError(f"{where} items: {reason}", provider=SEARCH_PROVIDER)
+            if point is not None:
+                lon, lat, system = point.lon, point.lat, point.system
         items.append(
             NaverLocalItem(
                 title=title,
                 name=clean_naver_title(title),
                 link=f.text(row, s["link"], **kw),
-                category=f.text(row, s["category"], **kw),
-                description=f.text(row, s["description"], **kw),
+                category=clean_naver_title(f.text(row, s["category"], **kw)),
+                description=clean_naver_title(f.text(row, s["description"], **kw)),
                 telephone=f.text(row, s["telephone"], **kw),
-                address=f.text(row, s["address"], **kw),
-                road_address=f.text(row, s["roadAddress"], **kw),
+                address=clean_naver_title(f.text(row, s["address"], **kw)),
+                road_address=clean_naver_title(f.text(row, s["roadAddress"], **kw)),
                 mapx=mapx,
                 mapy=mapy,
                 lon=lon,

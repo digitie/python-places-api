@@ -45,6 +45,9 @@ _TOWGS84 = (-146.43, 507.89, 681.46)
 
 #: 이 값 이상이면 KATEC 미터 좌표가 아니라 WGS84×10^7로 본다(KATEC 한국 범위는 1e6 미만).
 _WGS84_E7_THRESHOLD = 10_000_000
+#: 네이버 지역 검색 결과가 들어와야 하는 대략의 한국 범위(경도, 위도). 독도·마라도 포함.
+KOREA_LON_RANGE = (124.0, 132.0)
+KOREA_LAT_RANGE = (33.0, 39.5)
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,18 +140,30 @@ def katec_to_wgs84(x: float, y: float) -> tuple[float, float]:
     return math.degrees(lon_w), math.degrees(lat_w)
 
 
-def naver_mapxy_to_wgs84(mapx: float, mapy: float) -> WgsPoint:
+def naver_mapxy_to_wgs84(mapx: float, mapy: float) -> WgsPoint | None:
     """네이버 지역 검색 ``mapx``/``mapy``를 WGS84로. 형식(WGS84×10^7/KATEC)은 크기로 고른다.
 
-    WGS84×10^7은 ``mapx / 1e7``(나눗셈 한 번)이라 원천 정밀도(10^-7도)를 그대로 유지한다.
-    변환 결과가 경위도 범위를 벗어나면 :class:`ValueError`를 낸다(호출부가 파싱 오류로 올린다).
+    - ``0``/``0``은 좌표 없음(원천의 빈 좌표)으로 보고 None을 돌려준다.
+    - 두 값이 같은 형식을 가리켜야 한다(하나만 10^7 단위면 :class:`ValueError`).
+    - WGS84×10^7은 ``mapx / 1e7``(나눗셈 한 번)이라 원천 정밀도(10^-7도)를 그대로 유지한다.
+    - 변환 결과가 대략의 한국 범위(경도 124~132, 위도 33~39.5) 밖이면 :class:`ValueError` —
+      형식 판정이 틀렸거나 원천 형식이 또 바뀐 것이다(호출부가 파싱 오류로 올린다).
     """
-    if abs(mapx) >= _WGS84_E7_THRESHOLD or abs(mapy) >= _WGS84_E7_THRESHOLD:
+    if mapx == 0 and mapy == 0:
+        return None
+    x_e7 = abs(mapx) >= _WGS84_E7_THRESHOLD
+    y_e7 = abs(mapy) >= _WGS84_E7_THRESHOLD
+    if x_e7 != y_e7:
+        raise ValueError("mapx/mapy disagree on coordinate format (one is WGS84*1e7, one is not)")
+    if x_e7:
         lon, lat = mapx / 1e7, mapy / 1e7
         system: NaverCoordSystem = "wgs84_e7"
     else:
         lon, lat = katec_to_wgs84(mapx, mapy)
         system = "katec"
-    if not (-180.0 <= lon <= 180.0 and -90.0 <= lat <= 90.0):
-        raise ValueError(f"mapx/mapy out of range after {system} conversion")
+    if not (
+        KOREA_LON_RANGE[0] <= lon <= KOREA_LON_RANGE[1]
+        and KOREA_LAT_RANGE[0] <= lat <= KOREA_LAT_RANGE[1]
+    ):
+        raise ValueError(f"mapx/mapy outside Korea after {system} conversion")
     return WgsPoint(lon=lon, lat=lat, system=system)

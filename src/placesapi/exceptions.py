@@ -97,16 +97,18 @@ class PlacesApiSchemaDriftError(PlacesApiParseError):
         self,
         message: str,
         *,
-        endpoint: str,
-        missing_fields: dict[str, tuple[str, ...]],
+        endpoint: str = "",
+        missing_fields: dict[str, tuple[str, ...]] | None = None,
         unknown_keys: tuple[str, ...] = (),
         unverified_fields: tuple[str, ...] = (),
         **kwargs: Any,
     ) -> None:
+        # 키워드 인자에 기본값이 있어야 pickle(BaseException.__reduce__ = cls(*args) + __dict__)이
+        # 다시 만들 수 있다 — 다중 프로세스 작업자(Dagster 등)가 예외를 넘길 때 필요하다.
         kwargs.setdefault("code", "SCHEMA_DRIFT")
         super().__init__(message, **kwargs)
         self.endpoint = endpoint
-        self.missing_fields = missing_fields
+        self.missing_fields = missing_fields or {}
         self.unknown_keys = unknown_keys
         self.unverified_fields = unverified_fields
 

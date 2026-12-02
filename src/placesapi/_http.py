@@ -1,6 +1,10 @@
 """provider 클라이언트가 공유하는 HTTP 전송 계층.
 
 - 키는 헤더로만 보낸다(URL·쿼리에 싣지 않는다). 오류 메시지·속성에서 키 문자열을 지운다.
+- 키 헤더는 :class:`_SecretHeaderAuth`(``httpx.Auth``)가 요청 직전에 붙인다. 그래서 우리 함수의
+  frame 지역 변수에 키가 든 평문 헤더 dict가 없고(오류 수집기가 traceback 지역 변수를 repr해도
+  안전), 타입 예외는 ``except`` 블록 **밖에서** 올려 ``__context__``/``__cause__``가 None이다 —
+  httpx 예외(요청 헤더를 품은 ``.request``)가 예외 사슬로 새지 않는다.
 - 상태 코드를 타입 예외로 바꾼다: 401/403 → 인증, 429 → 한도(``Retry-After`` 반영),
   400/404/405/422 → 잘못된 요청, 5xx → 서버, 그 밖 4xx → 잘못된 요청.
 - 재시도는 기본 꺼짐(``max_retries=0``). 이 API들은 호출 수로 과금·쿼터를 세므로 재시도 여부는
@@ -76,6 +80,38 @@ def require_key(value: str | None, *, name: str, provider: str) -> str:
     return key
 
 
+class _Secret:
+    """repr·str에 값을 드러내지 않는 문자열 상자."""
+
+    __slots__ = ("_value",)
+
+    def __init__(self, value: str) -> None:
+        self._value = value
+
+    def reveal(self) -> str:
+        return self._value
+
+    def __repr__(self) -> str:
+        return "<secret>"
+
+    __str__ = __repr__
+
+
+class _SecretHeaderAuth(httpx.Auth):
+    """키 헤더를 요청 직전에 붙이는 httpx 인증. repr에 값이 없다."""
+
+    def __init__(self, headers: Mapping[str, str]) -> None:
+        self._headers = tuple((name, _Secret(value)) for name, value in headers.items())
+
+    def auth_flow(self, request: httpx.Request) -> Any:
+        for name, value in self._headers:
+            request.headers[name] = value.reveal()
+        yield request
+
+    def __repr__(self) -> str:
+        return f"_SecretHeaderAuth({', '.join(name for name, _ in self._headers)})"
+
+
 class HttpTransport:
     """한 provider 클라이언트가 소유하는 전송 객체."""
 
@@ -84,6 +120,7 @@ class HttpTransport:
         *,
         provider: str,
         secrets: tuple[str, ...],
+        auth_headers: Mapping[str, str],
         extract_error: ErrorExtractor,
         http_client: httpx.AsyncClient | None = None,
         timeout: float | httpx.Timeout | None = None,
@@ -94,6 +131,7 @@ class HttpTransport:
             raise ValueError("max_retries must be >= 0")
         self.provider = provider
         self._secrets = secrets
+        self._auth = _SecretHeaderAuth(auth_headers)
         self._extract_error = extract_error
         self._timeout = timeout
         self.max_retries = max_retries
@@ -115,11 +153,14 @@ class HttpTransport:
         method: str,
         url: str,
         *,
-        headers: Mapping[str, str],
+        headers: Mapping[str, str] | None = None,
         params: Mapping[str, Any] | None = None,
         json_body: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """요청을 보내고 JSON 객체 본문을 돌려준다. 실패는 모두 :class:`PlacesApiError` 하위로."""
+        """요청을 보내고 JSON 객체 본문을 돌려준다. 실패는 모두 :class:`PlacesApiError` 하위로.
+
+        ``headers``는 키가 아닌 헤더만 받는다(키는 생성자의 ``auth_headers``).
+        """
         if self._closed:
             raise RuntimeError(f"{self.provider} client is closed")
         attempt = 0
@@ -150,27 +191,29 @@ class HttpTransport:
         method: str,
         url: str,
         *,
-        headers: Mapping[str, str],
+        headers: Mapping[str, str] | None,
         params: Mapping[str, Any] | None,
         json_body: Mapping[str, Any] | None,
     ) -> dict[str, Any]:
-        kwargs: dict[str, Any] = {"headers": dict(headers)}
+        kwargs: dict[str, Any] = {"headers": dict(headers or {}), "auth": self._auth}
         if params is not None:
             kwargs["params"] = {k: v for k, v in params.items() if v is not None}
         if json_body is not None:
             kwargs["json"] = dict(json_body)
         if self._timeout is not None:
             kwargs["timeout"] = self._timeout
+        error: PlacesApiError | None = None
         try:
             response = await self._client.request(method, url, **kwargs)
         except httpx.TimeoutException as exc:
-            raise self._protect(
-                PlacesApiTimeoutError(f"{self.provider}: request timed out ({type(exc).__name__})")
-            ) from None
+            error = PlacesApiTimeoutError(
+                f"{self.provider}: request timed out ({type(exc).__name__})"
+            )
         except httpx.HTTPError as exc:
-            raise self._protect(
-                PlacesApiConnectionError(f"{self.provider}: {type(exc).__name__}: {exc}")
-            ) from None
+            error = PlacesApiConnectionError(f"{self.provider}: {type(exc).__name__}: {exc}")
+        # except 블록 밖에서 올린다: httpx 예외(.request에 키 헤더)가 __context__로 남지 않는다.
+        if error is not None:
+            raise self._protect(error)
         return self._handle(response, url)
 
     def _handle(self, response: httpx.Response, url: str) -> dict[str, Any]:
@@ -181,7 +224,10 @@ class HttpTransport:
         except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
             body = None
         if status >= 400:
-            raise self._protect(self._status_error(response, body, url))
+            error = self._protect(self._status_error(response, body, url))
+            # 원천 본문이 키를 되풀이할 수 있다 — traceback 지역 변수에 남기지 않는다.
+            del body
+            raise error
         if not isinstance(body, dict):
             raise self._protect(
                 PlacesApiParseError(
