@@ -1,0 +1,19 @@
+{
+  "lastBuildDate": "Mon, 01 May 2023 10:00:00 +0900",
+  "total": 1,
+  "start": 1,
+  "display": 1,
+  "items": [
+    {
+      "title": "서울특별시청",
+      "link": "http://www.seoul.go.kr/",
+      "category": "공공,사회기관>특별,광역시청",
+      "description": "",
+      "telephone": "02-120",
+      "address": "서울특별시 중구 태평로1가 31",
+      "roadAddress": "서울특별시 중구 세종대로 110 서울특별시청",
+      "mapx": "309913",
+      "mapy": "552080"
+    }
+  ]
+}

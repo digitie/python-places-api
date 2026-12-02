@@ -1,0 +1,51 @@
+# 변경 기록
+
+이 프로젝트의 주요 변경 사항을 기록한다.
+
+## Unreleased
+
+### 적대 리뷰 반영
+
+- 키 노출 경로 차단: 키 헤더는 `httpx.Auth`(값 없는 repr)가 요청 직전에 붙인다 — 라이브러리 frame 지역 변수에 평문 헤더
+  dict가 없다. 네트워크·상태 오류는 `except` 밖에서 올려 `__context__`/`__cause__`가 None(httpx 예외의 `.request` 헤더가
+  사슬로 새지 않음). 오류 본문을 담은 지역 변수도 올리기 전에 지운다. 시험: `repr(e)`·`e.__context__`·라이브러리 traceback
+  frame 지역 변수 어디에도 키가 없다.
+- 모든 `PlacesApi*` 예외가 pickle된다(`PlacesApiSchemaDriftError` 키워드 인자 기본값).
+- 네이버 좌표: `0`/`0`은 좌표 없음, 두 값의 형식이 다르면 파싱 오류, 변환 결과가 한국 범위(경도 124~132, 위도 33~39.5)
+  밖이면 파싱 오류. `naver_mapxy_to_wgs84`는 좌표 없음에 None을 돌려준다.
+- 네이버 지역 검색 분류·설명·지번·도로명 주소도 제목과 같이 `<b>` 제거·HTML 엔터티 해제(원문은 `raw`).
+
+### 실응답 검증과 미검증 표
+
+- 2026-12-02 n150에서 실키 live 시험(`pytest -m live`, `1d74562`): 카카오 키워드·주소, 네이버 지역 검색, 구글 Text Search
+  4건 통과 → 그 표들을 **검증**으로 둔다. 네이버 지역 검색 `mapx`/`mapy`가 현재 `wgs84_e7` 형식임을 확인했다.
+- NCP Geocoding은 쓸 수 있는 키가 401 errorCode 200("Authentication information are missing", 두 도메인 모두)이라
+  실응답을 뜨지 못했다. 표를 **미검증**(`RowSchema(verified=False)`)으로 둔다 — 키가 사라져도 `raise` 모드에서 경고만 낸다.
+  live 시험은 이 응답이면 실패 대신 이유를 달고 건너뛴다.
+- `RowSchema.verified`/`unverified`, `PlacesApiSchemaDriftError.unverified_fields`, 형식 변경마다 logger `placesapi` WARNING
+  (형제 라이브러리와 같은 방식).
+
+## 0.1.0 - 2026-12-02
+
+첫 구현. kor-travel-transport(카카오 키워드)와 kor-travel-concierge(카카오·네이버·구글 장소 검색, 카카오·NCP
+지오코딩)에 흩어져 있던 직접 httpx 호출과 파싱을 한 라이브러리로 모은다.
+
+### 추가
+
+- `KakaoLocalClient` — 키워드 검색, 주소 검색. `NaverLocalSearchClient` — 지역 검색.
+  `NaverCloudGeocodeClient` — Maps Geocoding(기존·신규 Maps 도메인). `GooglePlacesClient` — Text Search(New), field mask 지정.
+- 통합 계층: `Place`·`GeocodeResult` 모델, provider 모델의 `to_place()`/`to_geocode_result()`,
+  `PlaceSearcher`/`Geocoder` 프로토콜(`search_places()`/`geocode()`).
+- 네이버 `mapx`/`mapy` 변환: WGS84×10^7(현재)과 KATEC(이전)을 크기로 구분, KATEC은 pyproj 없이 변환
+  (pyproj 대조 최대 6.3e-9도).
+- 네이버 제목의 `<b>` 태그 제거와 HTML 엔터티 해제(`name`), 원문은 `title`에 보존.
+- 타입 예외 계층(`PlacesApi*`), `Retry-After` 반영 한도 예외, 키 마스킹, 로컬 파라미터 범위 검사.
+- 재시도는 기본 꺼짐(`max_retries=0`), 켜면 한도·5xx·네트워크 오류만.
+
+### 형식 변경 감지
+
+키가 있고 값이 빈 것은 None, 키가 응답의 모든 행에서 없으면 `PlacesApiSchemaDriftError`
+(`PlacesApiParseError` 하위)를 낸다. 일부 행에서만 없는 것은 희소 필드라 정상이다. 카카오 문서·meta·중첩 주소,
+네이버 envelope·항목, NCP meta·주소, 구글 장소(요청 field mask에 든 핵심 필드만)를 검사한다.
+`schema_drift="warn"`이면 경고만 낸다. envelope 구조가 다르거나(`documents`가 배열이 아님 등) NCP 본문
+`status`가 `OK`가 아니면 빈 결과로 삼키지 않고 오류를 낸다.

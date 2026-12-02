@@ -1,0 +1,38 @@
+{
+  "meta": {
+    "same_name": {"region": [], "keyword": "카카오프렌즈", "selected_region": ""},
+    "pageable_count": 2,
+    "total_count": 2,
+    "is_end": true
+  },
+  "documents": [
+    {
+      "place_name": "카카오프렌즈 코엑스점",
+      "distance": "",
+      "place_url": "http://place.map.kakao.com/26338954",
+      "category_name": "가정,생활 > 문구,팬시 > 캐릭터상품",
+      "address_name": "서울 강남구 삼성동 159",
+      "road_address_name": "서울 강남구 영동대로 513",
+      "id": "26338954",
+      "phone": "02-6002-1880",
+      "category_group_code": "",
+      "category_group_name": "",
+      "x": "127.05902969025047",
+      "y": "37.51207412593136"
+    },
+    {
+      "place_name": "감천문화마을",
+      "distance": "",
+      "place_url": "http://place.map.kakao.com/11111111",
+      "category_name": "여행 > 관광,명소",
+      "address_name": "부산 사하구 감천동 산10-2",
+      "road_address_name": "부산 사하구 감내2로 203",
+      "id": "11111111",
+      "phone": "",
+      "category_group_code": "AT4",
+      "category_group_name": "관광명소",
+      "x": "129.010592",
+      "y": "35.097390"
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "places": [
+    {
+      "id": "ChIJ-google-gamcheon",
+      "displayName": {"text": "감천문화마을", "languageCode": "ko"},
+      "formattedAddress": "부산 사하구 감내2로 203",
+      "location": {"latitude": 35.0973904, "longitude": 129.0105924},
+      "primaryTypeDisplayName": {"text": "관광 명소", "languageCode": "ko"}
+    },
+    {
+      "id": "ChIJ-google-second",
+      "displayName": {"text": "감천항", "languageCode": "ko"},
+      "formattedAddress": "부산 사하구 감천동",
+      "location": {"latitude": 35.0801, "longitude": 129.0039}
+    }
+  ]
+}
