@@ -87,6 +87,8 @@ class PlacesApiSchemaDriftError(PlacesApiParseError):
         endpoint: 검사한 응답 위치(예: ``"kakao:search/keyword.json documents"``).
         missing_fields: ``{필드: (알려진 원천 키, ...)}`` — 모든 행에서 사라진 필드.
         unknown_keys: 응답 행에서 처음 보는 키(정렬, 최대 :data:`MAX_UNKNOWN_KEYS`개).
+        unverified_fields: ``missing_fields`` 중 실응답으로 확인하지 못한 필드(메시지에
+            ``[미검증]``). 미검증 필드만 사라졌으면 이 예외 대신 경고만 난다.
     """
 
     MAX_UNKNOWN_KEYS = 20
@@ -98,6 +100,7 @@ class PlacesApiSchemaDriftError(PlacesApiParseError):
         endpoint: str,
         missing_fields: dict[str, tuple[str, ...]],
         unknown_keys: tuple[str, ...] = (),
+        unverified_fields: tuple[str, ...] = (),
         **kwargs: Any,
     ) -> None:
         kwargs.setdefault("code", "SCHEMA_DRIFT")
@@ -105,6 +108,7 @@ class PlacesApiSchemaDriftError(PlacesApiParseError):
         self.endpoint = endpoint
         self.missing_fields = missing_fields
         self.unknown_keys = unknown_keys
+        self.unverified_fields = unverified_fields
 
 
 class PlacesApiSchemaDriftWarning(UserWarning):

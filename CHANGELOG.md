@@ -4,6 +4,16 @@
 
 ## Unreleased
 
+### 실응답 검증과 미검증 표
+
+- 2026-12-02 n150에서 실키 live 시험(`pytest -m live`, `1d74562`): 카카오 키워드·주소, 네이버 지역 검색, 구글 Text Search
+  4건 통과 → 그 표들을 **검증**으로 둔다. 네이버 지역 검색 `mapx`/`mapy`가 현재 `wgs84_e7` 형식임을 확인했다.
+- NCP Geocoding은 쓸 수 있는 키가 401 errorCode 200("Authentication information are missing", 두 도메인 모두)이라
+  실응답을 뜨지 못했다. 표를 **미검증**(`RowSchema(verified=False)`)으로 둔다 — 키가 사라져도 `raise` 모드에서 경고만 낸다.
+  live 시험은 이 응답이면 실패 대신 이유를 달고 건너뛴다.
+- `RowSchema.verified`/`unverified`, `PlacesApiSchemaDriftError.unverified_fields`, 형식 변경마다 logger `placesapi` WARNING
+  (형제 라이브러리와 같은 방식).
+
 ## 0.1.0 - 2026-12-02
 
 첫 구현. kor-travel-transport(카카오 키워드)와 kor-travel-concierge(카카오·네이버·구글 장소 검색, 카카오·NCP

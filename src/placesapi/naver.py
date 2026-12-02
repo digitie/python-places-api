@@ -71,12 +71,16 @@ _LOCAL_ITEM = RowSchema(
         "mapy": ("mapy",),
     }
 )
+# NCP Geocoding 표는 미검증이다: 2026-12-02 n150 live 시험에서 쓸 수 있는 키가 401
+# (errorCode 200 "Authentication information are missing")이라 실응답을 뜨지 못했다. 키 집합은
+# 원천 문서 응답 예시 기준이다. 사라져도 경고만 낸다(:mod:`._drift` "검증된 표와 미검증 표").
 _GEOCODE_META = RowSchema(
     {
         "totalCount": ("totalCount",),
         "page": ("page",),
         "count": ("count",),
-    }
+    },
+    verified=False,
 )
 _GEOCODE_ADDRESS = RowSchema(
     {
@@ -90,6 +94,7 @@ _GEOCODE_ADDRESS = RowSchema(
     },
     # distance: 요청에 coordinate(검색 중심)를 줄 때만 의미가 있는 값이라 검사에서 뺀다.
     optional=frozenset({"distance"}),
+    verified=False,
 )
 
 

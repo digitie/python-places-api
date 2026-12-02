@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 
 import httpx
@@ -15,6 +16,7 @@ from placesapi import (
     PlacesApiParseError,
     PlacesApiRateLimitError,
     PlacesApiSchemaDriftError,
+    PlacesApiSchemaDriftWarning,
     PlacesApiServerError,
     clean_naver_title,
 )
@@ -175,11 +177,15 @@ def test_geocode_body_error_is_not_swallowed(status: str, error_type: type[Excep
         )
 
 
-def test_geocode_drift_and_missing_status() -> None:
+def test_geocode_drift_is_warn_only_while_unverified(caplog: pytest.LogCaptureFixture) -> None:
+    """NCP 표는 실응답으로 확인하지 못해(키 401) 미검증 — raise 모드여도 경고·로그만 낸다."""
     body = load("naver_geocode.json")
     body["addresses"][0]["lng"] = body["addresses"][0].pop("x")
-    with pytest.raises(PlacesApiSchemaDriftError):
-        parse_geocode_response(body)
+    with caplog.at_level(logging.WARNING, logger="placesapi"):
+        with pytest.warns(PlacesApiSchemaDriftWarning, match=r"x<-x\[미검증\]"):
+            page = parse_geocode_response(body)
+    assert page.addresses[0].x is None
+    assert "schema drift" in caplog.text and "127.1054328" not in caplog.text
     with pytest.raises(PlacesApiParseError):
         parse_geocode_response({"addresses": []})
 

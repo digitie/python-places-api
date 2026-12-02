@@ -90,6 +90,20 @@ def test_row_schema_rejects_unknown_optional() -> None:
         RowSchema({"a": ("a",)}, optional=frozenset({"b"}))
 
 
+def test_unverified_field_mixed_with_verified_still_raises() -> None:
+    from placesapi import PlacesApiSchemaDriftError, PlacesApiSchemaDriftWarning
+
+    schema = RowSchema({"a": ("a",), "b": ("b",)}, unverified=frozenset({"b"}))
+    with pytest.raises(PlacesApiSchemaDriftError) as info:
+        check_schema_drift([{"z": 1}], schema, endpoint="e", provider="t")
+    assert info.value.unverified_fields == ("b",)
+    assert "b<-b[미검증]" in str(info.value)
+    with pytest.warns(PlacesApiSchemaDriftWarning):
+        check_schema_drift([{"a": 1}], schema, endpoint="e", provider="t")
+    with pytest.raises(ValueError):
+        RowSchema({"a": ("a",)}, unverified=frozenset({"x"}))
+
+
 def test_alias_satisfies_drift_check() -> None:
     schema = RowSchema({"route": ("routeNm", "roadRouteNm")})
     check_schema_drift([{"roadRouteNm": "x"}], schema, endpoint="e", provider="t")

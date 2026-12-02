@@ -16,6 +16,7 @@ from placesapi import (
     KakaoLocalClient,
     NaverCloudGeocodeClient,
     NaverLocalSearchClient,
+    PlacesApiAuthError,
 )
 
 pytestmark = [
@@ -76,7 +77,14 @@ async def test_live_naver_local_search() -> None:
 async def test_live_naver_cloud_geocode() -> None:
     key_id, key = _env("NAVER_CLIENT_ID", "NAVER_CLIENT_SECRET")
     async with NaverCloudGeocodeClient(key_id, key, timeout=10) as client:
-        page = await client.geocode_page("부산 사하구 감내2로 203", count=1)
+        try:
+            page = await client.geocode_page("부산 사하구 감내2로 203", count=1)
+        except PlacesApiAuthError as exc:
+            # 401 errorCode 200: 키가 Maps Geocoding 권한이 없다(2026-12-02 concierge 키가 그랬다).
+            # 라이브러리 결함이 아니라 키 문제라 실패가 아니라 건너뛴다. 표는 미검증으로 남는다.
+            if exc.http_status == 401 and exc.code == "200":
+                pytest.skip(f"NCP 키 Maps Geocoding 인증 실패(401 errorCode 200): {exc.message}")
+            raise
     assert page.status == "OK" and page.addresses
     address = page.addresses[0]
     for raw_key in ("roadAddress", "jibunAddress", "addressElements", "x", "y"):

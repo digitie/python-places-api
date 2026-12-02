@@ -146,7 +146,22 @@ PlacesApiError
   검사합니다.
 
 기본은 실패(`schema_drift="raise"`). 클라이언트 인자 `schema_drift="warn"`이면
-`PlacesApiSchemaDriftWarning` 경고만 내고 결과를 돌려줍니다.
+`PlacesApiSchemaDriftWarning` 경고만 내고 결과를 돌려줍니다. 모든 형식 변경은 logger `placesapi`에도
+매번 WARNING으로 남습니다(키 이름만).
+
+### 검증 상태(실응답 확인)
+
+실키 live 시험이 통과한 표만 **검증**입니다. 파서가 `raise` 모드로 검사하므로 통과는 선언한 키가 실제
+응답에 모두 왔다는 뜻입니다. **미검증** 표는 원천 문서로만 아는 키라, 키가 사라져도 모드와 무관하게
+경고·로그만 냅니다(예외 메시지·`unverified_fields`에는 `[미검증]`으로 표시).
+
+| 엔드포인트 | 상태 | 근거 |
+|---|---|---|
+| 카카오 키워드 검색(문서·meta) | 검증 | 2026-12-02 n150 live, `1d74562` |
+| 카카오 주소 검색(문서·meta·중첩 주소) | 검증 | 2026-12-02 n150 live, `1d74562` |
+| 네이버 지역 검색(envelope·항목) | 검증 | 2026-12-02 n150 live, `1d74562` — `mapx`/`mapy`는 `wgs84_e7` 형식 확인 |
+| 구글 Text Search(기본 mask 핵심 필드) | 검증 | 2026-12-02 n150 live, `1d74562` |
+| NCP Geocoding(meta·주소) | **미검증** | 같은 날 live에서 키가 401 errorCode 200(`naveropenapi`·`maps` 도메인 모두)이라 실응답을 뜨지 못함. live 시험은 이 응답이면 건너뜀 |
 
 ## 이용 약관 메모
 
