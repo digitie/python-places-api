@@ -1,0 +1,20 @@
+{
+  "status": "OK",
+  "meta": {"totalCount": 1, "page": 1, "count": 1},
+  "addresses": [
+    {
+      "roadAddress": "경기도 성남시 분당구 불정로 6 NAVER그린팩토리",
+      "jibunAddress": "경기도 성남시 분당구 정자동 178-1 NAVER그린팩토리",
+      "englishAddress": "6, Buljeong-ro, Bundang-gu, Seongnam-si, Gyeonggi-do, Republic of Korea",
+      "addressElements": [
+        {"types": ["SIDO"], "longName": "경기도", "shortName": "경기도", "code": ""},
+        {"types": ["SIGUGUN"], "longName": "성남시 분당구", "shortName": "성남시 분당구", "code": ""},
+        {"types": ["POSTAL_CODE"], "longName": "13561", "shortName": "", "code": ""}
+      ],
+      "x": "127.1054328",
+      "y": "37.3595963",
+      "distance": 0.0
+    }
+  ],
+  "errorMessage": ""
+}

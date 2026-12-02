@@ -1,0 +1,39 @@
+{
+  "meta": {"total_count": 1, "pageable_count": 1, "is_end": true},
+  "documents": [
+    {
+      "address_name": "부산 해운대구 우동 1411",
+      "address_type": "REGION_ADDR",
+      "x": "129.1604",
+      "y": "35.1587",
+      "address": {
+        "address_name": "부산 해운대구 우동 1411",
+        "region_1depth_name": "부산",
+        "region_2depth_name": "해운대구",
+        "region_3depth_name": "우동",
+        "region_3depth_h_name": "우1동",
+        "h_code": "2635051000",
+        "b_code": "2635010500",
+        "mountain_yn": "N",
+        "main_address_no": "1411",
+        "sub_address_no": "",
+        "x": "129.1604",
+        "y": "35.1587"
+      },
+      "road_address": {
+        "address_name": "부산 해운대구 해운대해변로 264",
+        "region_1depth_name": "부산",
+        "region_2depth_name": "해운대구",
+        "region_3depth_name": "우동",
+        "road_name": "해운대해변로",
+        "underground_yn": "N",
+        "main_building_no": "264",
+        "sub_building_no": "",
+        "building_name": "",
+        "zone_no": "48099",
+        "x": "129.1604",
+        "y": "35.1587"
+      }
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "lastBuildDate": "Wed, 02 Dec 2026 10:00:00 +0900",
+  "total": 2,
+  "start": 1,
+  "display": 2,
+  "items": [
+    {
+      "title": "<b>감천문화마을</b>",
+      "link": "",
+      "category": "여행,명소>관광지",
+      "description": "",
+      "telephone": "",
+      "address": "부산광역시 사하구 감천동 1-14",
+      "roadAddress": "부산광역시 사하구 감내2로 203",
+      "mapx": "1290104393",
+      "mapy": "350986415"
+    },
+    {
+      "title": "<b>감천</b> 커피&amp;베이커리",
+      "link": "https://example.com/shop",
+      "category": "카페,디저트>베이커리",
+      "description": "",
+      "telephone": "",
+      "address": "부산광역시 사하구 감천동 10-1",
+      "roadAddress": "",
+      "mapx": "1290112345",
+      "mapy": "350991234"
+    }
+  ]
+}
