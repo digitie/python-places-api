@@ -101,3 +101,28 @@ async def test_live_google_text_search() -> None:
     for raw_key in ("id", "displayName", "formattedAddress", "location"):
         assert raw_key in place.raw, raw_key
     _in_korea(place.longitude, place.latitude)
+
+
+async def test_live_kakao_category_and_reverse_geocode() -> None:
+    (key,) = _env("KAKAO_REST_API_KEY")
+    async with KakaoLocalClient(key, timeout=10) as client:
+        cat = await client.search_category("CE7", x=129.0105, y=35.0975, radius=1000, size=2)
+        addr = await client.coord_to_address(129.0105, 35.0975)
+        region = await client.coord_to_region(129.0105, 35.0975)
+        unified = await client.reverse_geocode(129.0105, 35.0975)
+    assert cat.documents
+    assert addr.documents
+    assert region.documents
+    assert unified
+
+
+async def test_live_google_nearby_and_get_place() -> None:
+    (key,) = _env("GOOGLE_PLACES_API_KEY")
+    async with GooglePlacesClient(key, timeout=10) as client:
+        nearby = await client.search_nearby(35.0975, 129.0105, 500.0, max_result_count=2)
+        assert nearby.places
+        place_id = nearby.places[0].id
+        assert place_id is not None
+        detail = await client.get_place(place_id, language_code="ko")
+    assert detail.id == place_id
+    _in_korea(detail.longitude, detail.latitude)

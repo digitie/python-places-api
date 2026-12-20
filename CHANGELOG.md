@@ -4,6 +4,20 @@
 
 ## Unreleased
 
+### 추가
+
+- 공통 역지오코딩 모델 `ReverseGeocodeResult`와 `ReverseGeocoder` 프로토콜(`reverse_geocode(lon, lat)`).
+- 카카오 로컬 확장: `search_category()`(`/v2/local/search/category.json`), `coord_to_address()`(`/v2/local/geo/coord2address.json`), `coord_to_region()`(`/v2/local/geo/coord2regioncode.json`), 통합 `reverse_geocode()`.
+- Google Places (New) / Geocoding 확장: `search_nearby()`(`places:searchNearby`), `get_place()`(`places/{place_id}`), `reverse_geocode_page()` 및 통합 `reverse_geocode()`(헤더 전용 API 키).
+- NCP Maps 확장: `NaverCloudGeocodeClient.reverse_geocode_page()`(`/map-reversegeocode/v2/gc`) 및 통합 `reverse_geocode()`.
+
+### 수정
+
+- `parse_retry_after()`가 비유한(`nan`/`inf`) 문자열을 거부하고 타임존 없는 HTTP-date를 UTC로 해석하도록 수정.
+- `HttpTransport._once()`의 `PlacesApiTimeoutError`/`PlacesApiConnectionError`에도 `url` 속성(키 마스킹)을 채움.
+- `NaverCloudGeocodeClient.geocode_page()`의 HTTP 200 `SYSTEM_ERROR`가 `HttpTransport`의 `max_retries` 재시도 루프를 타도록 수정.
+- Google `parse_text_search_response()`가 부분 `location` 필드 마스크(`places.location.latitude` 등)를 허용하도록 수정.
+
 ### 적대 리뷰 반영
 
 - 키 노출 경로 차단: 키 헤더는 `httpx.Auth`(값 없는 repr)가 요청 직전에 붙인다 — 라이브러리 frame 지역 변수에 평문 헤더

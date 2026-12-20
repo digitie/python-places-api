@@ -8,7 +8,7 @@
 배포 이름은 `python-places-api`, import 이름은 `placesapi`입니다.
 
 - provider별 타입 클라이언트 — 원천의 파라미터·페이지 제한·고유 필드를 숨기지 않습니다.
-- 얇은 통합 계층 — `Place`·`GeocodeResult` 공통 모델(좌표는 모두 WGS84).
+- 얇은 통합 계층 — `Place`·`GeocodeResult`·`ReverseGeocodeResult` 공통 모델(좌표는 모두 WGS84).
 - 엄격한 파싱과 **형식 변경(schema drift) 감지** — 원천이 필드 이름을 바꾸면 조용히 None이 되지 않고 실패합니다.
 - 타입 예외 — 인증·한도(`Retry-After`)·잘못된 요청·서버·파싱·네트워크를 구분합니다. 키는 메시지에서 지웁니다.
 
@@ -30,12 +30,12 @@ pip install "python-places-api @ git+https://github.com/digitie/python-places-ap
 
 | provider | 클라이언트 | 메서드 | 원천 |
 |---|---|---|---|
-| 카카오 로컬 | `KakaoLocalClient(rest_api_key)` | `search_keyword()`, `search_address()` | `dapi.kakao.com/v2/local/search/{keyword,address}.json` |
+| 카카오 로컬 | `KakaoLocalClient(rest_api_key)` | `search_keyword()`, `search_category()`, `search_address()`, `coord_to_address()`, `coord_to_region()` | `dapi.kakao.com/v2/local/{search,geo}/*.json` |
 | 네이버 검색(지역) | `NaverLocalSearchClient(client_id, client_secret)` | `search()` | `openapi.naver.com/v1/search/local.json` |
-| 네이버 클라우드 Maps | `NaverCloudGeocodeClient(key_id, key)` | `geocode_page()` | `naveropenapi.apigw.ntruss.com/map-geocode/v2/geocode` |
-| Google Places (New) | `GooglePlacesClient(api_key)` | `text_search()` | `places.googleapis.com/v1/places:searchText` |
+| 네이버 클라우드 Maps | `NaverCloudGeocodeClient(key_id, key)` | `geocode_page()`, `reverse_geocode_page()` | `naveropenapi.apigw.ntruss.com/map-{geocode,reversegeocode}/v2/*` |
+| Google Places (New) | `GooglePlacesClient(api_key)` | `text_search()`, `search_nearby()`, `get_place()`, `reverse_geocode_page()` | `places.googleapis.com/v1/places*`, `maps.googleapis.com/maps/api/geocode/json` |
 
-카카오 `coord2address`/`coord2regioncode`(역지오코딩)는 아직 소비자가 없어 넣지 않았습니다.
+공통 역지오코딩 프로토콜 `ReverseGeocoder.reverse_geocode(lon, lat) -> list[ReverseGeocodeResult]`는 `KakaoLocalClient`·`NaverCloudGeocodeClient`·`GooglePlacesClient`가 모두 구현합니다.
 
 ## 사용 예
 

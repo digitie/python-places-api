@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 Provider = Literal["kakao", "naver", "google"]
 GeocodeProvider = Literal["kakao", "naver_cloud"]
+ReverseGeocodeProvider = Literal["kakao", "naver_cloud", "google"]
 
 
 class Place(BaseModel):
@@ -54,6 +55,26 @@ class GeocodeResult(BaseModel):
     address: str | None = Field(description="원천이 대표로 준 주소 문자열")
     road_address: str | None = None
     jibun_address: str | None = None
+    lon: float | None = Field(default=None, description="WGS84 경도")
+    lat: float | None = Field(default=None, description="WGS84 위도")
+    raw: dict[str, Any] = Field(default_factory=dict, repr=False)
+
+
+class ReverseGeocodeResult(BaseModel):
+    """좌표 → 주소 결과 한 건(provider 공통)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    provider: ReverseGeocodeProvider
+    address: str | None = Field(description="원천이 대표로 준 주소 문자열")
+    road_address: str | None = None
+    jibun_address: str | None = None
+    formatted_address: str | None = Field(
+        default=None, description="도로명/지번으로 나뉘지 않은 주소(구글)."
+    )
+    region_1depth: str | None = Field(default=None, description="시/도")
+    region_2depth: str | None = Field(default=None, description="시/군/구")
+    region_3depth: str | None = Field(default=None, description="읍/면/동")
     lon: float | None = Field(default=None, description="WGS84 경도")
     lat: float | None = Field(default=None, description="WGS84 위도")
     raw: dict[str, Any] = Field(default_factory=dict, repr=False)

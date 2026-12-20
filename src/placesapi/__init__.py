@@ -27,18 +27,42 @@ from .exceptions import (
     PlacesApiServerError,
     PlacesApiTimeoutError,
 )
-from .google import DEFAULT_FIELD_MASK, GooglePlace, GooglePlacesClient, GoogleTextSearchPage
+from .google import (
+    DEFAULT_FIELD_MASK,
+    DEFAULT_GEOCODE_BASE_URL,
+    DEFAULT_PLACE_DETAIL_FIELD_MASK,
+    GoogleGeocodePage,
+    GoogleGeocodeResult,
+    GoogleNearbySearchPage,
+    GooglePlace,
+    GooglePlacesClient,
+    GoogleTextSearchPage,
+)
 from .kakao import (
     KakaoAddressDocument,
     KakaoAddressPage,
+    KakaoCoord2AddressDocument,
+    KakaoCoord2AddressPage,
+    KakaoCoord2RegionPage,
+    KakaoCoordJibunAddress,
+    KakaoCoordMeta,
+    KakaoCoordRoadAddress,
     KakaoJibunAddress,
     KakaoKeywordPage,
     KakaoLocalClient,
     KakaoMeta,
     KakaoPlace,
+    KakaoRegionDocument,
     KakaoRoadAddress,
 )
-from .models import GeocodeProvider, GeocodeResult, Place, Provider
+from .models import (
+    GeocodeProvider,
+    GeocodeResult,
+    Place,
+    Provider,
+    ReverseGeocodeProvider,
+    ReverseGeocodeResult,
+)
 from .naver import (
     MAPS_GEOCODE_BASE_URL,
     NaverCloudGeocodeClient,
@@ -47,6 +71,8 @@ from .naver import (
     NaverLocalItem,
     NaverLocalPage,
     NaverLocalSearchClient,
+    NaverReverseGeocodeItem,
+    NaverReverseGeocodePage,
     clean_naver_title,
 )
 
@@ -71,23 +97,44 @@ class Geocoder(Protocol):
     async def geocode(self, query: str, *, limit: int = ...) -> list[GeocodeResult]: ...
 
 
+@runtime_checkable
+class ReverseGeocoder(Protocol):
+    """통합 계층: 좌표(경도, 위도)로 :class:`ReverseGeocodeResult` 목록을 돌려주는 클라이언트."""
+
+    provider: str
+
+    async def reverse_geocode(self, lon: float, lat: float) -> list[ReverseGeocodeResult]: ...
+
+
 __all__ = [
     "DEFAULT_FIELD_MASK",
+    "DEFAULT_GEOCODE_BASE_URL",
+    "DEFAULT_PLACE_DETAIL_FIELD_MASK",
     "MAPS_GEOCODE_BASE_URL",
     "TRANSIENT_ERRORS",
     "GeocodeProvider",
     "GeocodeResult",
     "Geocoder",
+    "GoogleGeocodePage",
+    "GoogleGeocodeResult",
+    "GoogleNearbySearchPage",
     "GooglePlace",
     "GooglePlacesClient",
     "GoogleTextSearchPage",
     "KakaoAddressDocument",
     "KakaoAddressPage",
+    "KakaoCoord2AddressDocument",
+    "KakaoCoord2AddressPage",
+    "KakaoCoord2RegionPage",
+    "KakaoCoordJibunAddress",
+    "KakaoCoordMeta",
+    "KakaoCoordRoadAddress",
     "KakaoJibunAddress",
     "KakaoKeywordPage",
     "KakaoLocalClient",
     "KakaoMeta",
     "KakaoPlace",
+    "KakaoRegionDocument",
     "KakaoRoadAddress",
     "NaverCloudGeocodeClient",
     "NaverGeocodeAddress",
@@ -95,6 +142,8 @@ __all__ = [
     "NaverLocalItem",
     "NaverLocalPage",
     "NaverLocalSearchClient",
+    "NaverReverseGeocodeItem",
+    "NaverReverseGeocodePage",
     "Place",
     "PlaceSearcher",
     "PlacesApiAuthError",
@@ -111,6 +160,9 @@ __all__ = [
     "PlacesApiServerError",
     "PlacesApiTimeoutError",
     "Provider",
+    "ReverseGeocodeProvider",
+    "ReverseGeocodeResult",
+    "ReverseGeocoder",
     "SchemaDriftMode",
     "WgsPoint",
     "__version__",
