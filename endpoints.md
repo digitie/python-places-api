@@ -9,10 +9,12 @@
 ## 목차
 
 - [카카오 키워드 검색 (`KakaoLocalClient.search_keyword`)](#카카오-키워드-검색)
+- [카카오 카테고리 검색 (`KakaoLocalClient.search_category`)](#카카오-카테고리-검색)
 - [카카오 주소 검색 (`KakaoLocalClient.search_address`)](#카카오-주소-검색)
+- [카카오 좌표 → 주소 / 행정구역 (`KakaoLocalClient.coord_to_address`, `coord_to_region`)](#카카오-좌표--주소--행정구역)
 - [네이버 지역 검색 (`NaverLocalSearchClient.search`)](#네이버-지역-검색)
-- [NCP Geocoding (`NaverCloudGeocodeClient.geocode_page`)](#ncp-geocoding)
-- [Google Text Search (`GooglePlacesClient.text_search`)](#google-text-search)
+- [NCP Geocoding / Reverse Geocoding (`NaverCloudGeocodeClient`)](#ncp-geocoding)
+- [Google Places (New) & Reverse Geocoding (`GooglePlacesClient`)](#google-text-search)
 
 ---
 
@@ -47,6 +49,13 @@
 | `place_url` | `place_url` | `url` |
 | `distance` | `distance`(int m) | — (검사 제외: 중심 없으면 빈 값) |
 
+## 카카오 카테고리 검색
+
+`GET https://dapi.kakao.com/v2/local/search/category.json`
+
+`category_group_code`(필수: `MT1`, `CS2`, `CE7`, `FD6` 등), `x`/`y`, `radius`(0~20000), `rect`, `page`(1~45), `size`(1~15), `sort`(`accuracy`/`distance`).
+응답 구조는 키워드 검색과 같은 `KakaoKeywordPage`.
+
 ## 카카오 주소 검색
 
 `GET https://dapi.kakao.com/v2/local/search/address.json`
@@ -64,6 +73,14 @@
 `road_address: KakaoRoadAddress | None`(도로명: `road_name`·건물번호·`building_name`·`zone_no`).
 `to_geocode_result()`: `address`=`address_name`, `road_address`=`road_address.address_name`,
 `jibun_address`=`address.address_name`.
+
+## 카카오 좌표 → 주소 / 행정구역
+
+- `GET https://dapi.kakao.com/v2/local/geo/coord2address.json` (`coord_to_address(x, y, *, input_coord=None)`)
+  → `KakaoCoord2AddressPage(meta: KakaoCoordMeta, documents: tuple[KakaoCoord2AddressDocument, ...])`.
+  `to_reverse_geocode_result()` 및 통합 `reverse_geocode(lon, lat)` 지원.
+- `GET https://dapi.kakao.com/v2/local/geo/coord2regioncode.json` (`coord_to_region(x, y, *, input_coord=None, output_coord=None)`)
+  → `KakaoCoord2RegionPage(meta: KakaoCoordMeta, documents: tuple[KakaoRegionDocument, ...])` (`region_type`: `B` 법정동 / `H` 행정동).
 
 ## 네이버 지역 검색
 
@@ -111,7 +128,11 @@
 응답 → `NaverGeocodePage(status, total_count, page, count, addresses, error_message)`.
 주소: `roadAddress`→`road_address`, `jibunAddress`→`jibun_address`, `englishAddress`→`english_address`,
 `addressElements`→`address_elements`, `x`/`y`(WGS84), `distance`(검사 제외).
-HTTP 200이어도 `status`가 `INVALID_REQUEST`면 `PlacesApiBadRequestError`, `SYSTEM_ERROR`면 `PlacesApiServerError`.
+HTTP 200이어도 `status`가 `INVALID_REQUEST`면 `PlacesApiBadRequestError`, `SYSTEM_ERROR`면 `PlacesApiServerError`(재시도 대상).
+
+- **NCP Reverse Geocoding** (`reverse_geocode_page(lon, lat, *, orders=None)` / 통합 `reverse_geocode(lon, lat)`):
+  `GET /map-reversegeocode/v2/gc` (`coords="lon,lat"`, `output="json"`, `orders`).
+  `status.code` 0은 성공, 3은 빈 결과, 그 외는 오류. 응답 → `NaverReverseGeocodePage`.
 
 ## Google Text Search
 
@@ -145,3 +166,10 @@ HTTP 200이어도 `status`가 `INVALID_REQUEST`면 `PlacesApiBadRequestError`, `
 
 오류 본문 `error.status`는 `code`로, `error.message`와 `details[].reason`은 메시지로 싣는다.
 `RESOURCE_EXHAUSTED`/429는 `PlacesApiRateLimitError`.
+
+- **Google Nearby Search** (`search_nearby(latitude, longitude, radius, ...)`):
+  `POST /v1/places:searchNearby` (`radius` (0, 50000]m, `max_result_count` 1~20) → `GoogleNearbySearchPage`.
+- **Google Place Details** (`get_place(place_id, *, field_mask=DEFAULT_PLACE_DETAIL_FIELD_MASK, ...)`):
+  `GET /v1/places/{place_id}` → `GooglePlace` (`places/` 접두사는 자동 제거).
+- **Google Reverse Geocoding** (`reverse_geocode_page(lon, lat, ...)` / 통합 `reverse_geocode(lon, lat)`):
+  `GET https://maps.googleapis.com/maps/api/geocode/json` (`X-Goog-Api-Key` 헤더 전용, 쿼리에 키 미포함) → `GoogleGeocodePage`.

@@ -34,7 +34,7 @@ from .exceptions import (
     PlacesApiParseError,
     PlacesApiServerError,
 )
-from .models import GeocodeResult, Place
+from .models import GeocodeResult, Place, ReverseGeocodeResult
 
 SEARCH_PROVIDER = "naver"
 CLOUD_PROVIDER = "naver_cloud"
@@ -45,6 +45,7 @@ DEFAULT_GEOCODE_BASE_URL = "https://naveropenapi.apigw.ntruss.com"
 #: 신규 Maps 상품 도메인. 콘솔에서 Maps로 새로 만든 Application이면 이 값을 ``base_url``로 준다.
 MAPS_GEOCODE_BASE_URL = "https://maps.apigw.ntruss.com"
 GEOCODE_PATH = "/map-geocode/v2/geocode"
+REVERSE_GEOCODE_PATH = "/map-reversegeocode/v2/gc"
 
 NaverLocalSort = Literal["random", "comment"]
 
@@ -94,6 +95,17 @@ _GEOCODE_ADDRESS = RowSchema(
     },
     # distance: 요청에 coordinate(검색 중심)를 줄 때만 의미가 있는 값이라 검사에서 뺀다.
     optional=frozenset({"distance"}),
+    verified=False,
+)
+_REVERSE_GEOCODE_RESULT = RowSchema(
+    {
+        "name": ("name",),
+        "code": ("code",),
+        "region": ("region",),
+        "land": ("land",),
+    },
+    # land: legalcode/admcode 결과에는 land가 없다.
+    optional=frozenset({"land"}),
     verified=False,
 )
 
@@ -191,6 +203,58 @@ class NaverGeocodePage(BaseModel):
     count: int | None
     addresses: tuple[NaverGeocodeAddress, ...]
     error_message: str | None
+
+
+class NaverReverseGeocodeItem(BaseModel):
+    """NCP Reverse Geocoding 결과 한 건(roadaddr / addr / legalcode / admcode)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str | None = Field(description="결과 유형: roadaddr, addr, legalcode, admcode")
+    area1: str | None = Field(description="시/도")
+    area2: str | None = Field(description="시/군/구")
+    area3: str | None = Field(description="읍/면/동")
+    area4: str | None = Field(description="리")
+    road_name: str | None = None
+    number1: str | None = None
+    number2: str | None = None
+    building_name: str | None = None
+    raw: dict[str, Any] = Field(repr=False)
+
+    def formatted_address(self) -> str | None:
+        parts = [p for p in (self.area1, self.area2, self.area3, self.area4) if p]
+        if self.name == "roadaddr" and self.road_name:
+            parts.append(self.road_name)
+        if self.number1:
+            num = f"{self.number1}-{self.number2}" if self.number2 else self.number1
+            parts.append(num)
+        return " ".join(parts) or None
+
+    def to_reverse_geocode_result(
+        self, *, lon: float | None = None, lat: float | None = None
+    ) -> ReverseGeocodeResult:
+        addr = self.formatted_address()
+        return ReverseGeocodeResult(
+            provider="naver_cloud",
+            address=addr,
+            road_address=addr if self.name == "roadaddr" else None,
+            jibun_address=addr if self.name == "addr" else None,
+            region_1depth=self.area1,
+            region_2depth=self.area2,
+            region_3depth=self.area3,
+            lon=lon,
+            lat=lat,
+            raw=self.raw,
+        )
+
+
+class NaverReverseGeocodePage(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    status_code: int
+    status_name: str | None
+    status_message: str | None
+    results: tuple[NaverReverseGeocodeItem, ...]
 
 
 def _naver_search_error(body: Any) -> tuple[str | None, str | None, bool]:
@@ -372,13 +436,44 @@ class NaverCloudGeocodeClient:
             "GET",
             self._base_url + GEOCODE_PATH,
             params=params,
+            check_body=lambda data: _check_geocode_status(data, secrets=self._secrets),
         )
         return parse_geocode_response(body, schema_drift=self.schema_drift, secrets=self._secrets)
+
+    async def reverse_geocode_page(
+        self,
+        lon: float,
+        lat: float,
+        *,
+        orders: str | None = None,
+    ) -> NaverReverseGeocodePage:
+        """좌표 → 주소(``/map-reversegeocode/v2/gc``). ``orders`` 예: ``"roadaddr,addr"``."""
+        params: dict[str, Any] = {
+            "coords": f"{lon},{lat}",
+            "output": "json",
+            "orders": orders,
+        }
+        body = await self._http.request_json(
+            "GET",
+            self._base_url + REVERSE_GEOCODE_PATH,
+            params=params,
+            check_body=lambda data: _check_reverse_geocode_status(data, secrets=self._secrets),
+        )
+        return parse_reverse_geocode_response(
+            body, schema_drift=self.schema_drift, secrets=self._secrets
+        )
 
     async def geocode(self, query: str, *, limit: int | None = None) -> list[GeocodeResult]:
         """통합 계층: Geocoding 결과를 :class:`~placesapi.GeocodeResult`로."""
         page = await self.geocode_page(query, count=limit)
         return [address.to_geocode_result() for address in page.addresses]
+
+    async def reverse_geocode(
+        self, lon: float, lat: float, *, orders: str | None = "roadaddr,addr"
+    ) -> list[ReverseGeocodeResult]:
+        """통합 계층: Reverse Geocoding 결과를 :class:`~placesapi.ReverseGeocodeResult`로."""
+        page = await self.reverse_geocode_page(lon, lat, orders=orders)
+        return [item.to_reverse_geocode_result(lon=lon, lat=lat) for item in page.results]
 
 
 # ---------------------------------------------------------------------------
@@ -445,12 +540,7 @@ def parse_local_search_response(
     )
 
 
-def parse_geocode_response(
-    body: dict[str, Any],
-    *,
-    schema_drift: SchemaDriftMode = "raise",
-    secrets: tuple[str, ...] = (),
-) -> NaverGeocodePage:
+def _check_geocode_status(body: dict[str, Any], *, secrets: tuple[str, ...] = ()) -> None:
     where = "naver_cloud:map-geocode/v2/geocode"
     env_kw = {"provider": CLOUD_PROVIDER, "where": where}
     status = f.text(body, ("status",), **env_kw)
@@ -468,6 +558,19 @@ def parse_geocode_response(
             code=status,
             http_status=200,
         )
+
+
+def parse_geocode_response(
+    body: dict[str, Any],
+    *,
+    schema_drift: SchemaDriftMode = "raise",
+    secrets: tuple[str, ...] = (),
+) -> NaverGeocodePage:
+    where = "naver_cloud:map-geocode/v2/geocode"
+    _check_geocode_status(body, secrets=secrets)
+    env_kw = {"provider": CLOUD_PROVIDER, "where": where}
+    status = f.text(body, ("status",), **env_kw) or "OK"
+    error_message = f.text(body, ("errorMessage",), **env_kw)
     rows = f.require_rows(body, "addresses", provider=CLOUD_PROVIDER, where=where)
     meta = f.require_object(body, "meta", provider=CLOUD_PROVIDER, where=where)
     check_schema_drift(
@@ -503,4 +606,99 @@ def parse_geocode_response(
         count=f.integer(meta, _GEOCODE_META["count"], **meta_kw),
         addresses=addresses,
         error_message=error_message,
+    )
+
+
+def _check_reverse_geocode_status(body: dict[str, Any], *, secrets: tuple[str, ...] = ()) -> None:
+    where = "naver_cloud:map-reversegeocode/v2/gc"
+    status_obj = f.require_object(body, "status", provider=CLOUD_PROVIDER, where=where)
+    kw = {"provider": CLOUD_PROVIDER, "where": f"{where} status"}
+    code = f.integer(status_obj, ("code",), **kw)
+    if code is None:
+        raise PlacesApiParseError(f"{where}: status has no code", provider=CLOUD_PROVIDER)
+    # 0 = ok, 3 = no results (빈 결과).
+    if code in (0, 3):
+        return
+    name = f.text(status_obj, ("name",), **kw)
+    message = f.text(status_obj, ("message",), **kw)
+    error_type = (
+        PlacesApiServerError
+        if code >= 500 or name == "system error"
+        else PlacesApiBadRequestError
+    )
+    raise raise_body_error(
+        error_type,
+        f"{CLOUD_PROVIDER} reverse geocode status {code} ({name or '-'}): {message or '-'}",
+        provider=CLOUD_PROVIDER,
+        secrets=secrets,
+        code=str(code),
+        http_status=200,
+    )
+
+
+def _area_name(region: dict[str, Any] | None, key: str, where: str) -> str | None:
+    if region is None:
+        return None
+    kw = {"provider": CLOUD_PROVIDER, "where": where}
+    area = f.mapping(region, (key,), **kw)
+    if area is None:
+        return None
+    return f.text(area, ("name",), **kw)
+
+
+def parse_reverse_geocode_response(
+    body: dict[str, Any],
+    *,
+    schema_drift: SchemaDriftMode = "raise",
+    secrets: tuple[str, ...] = (),
+) -> NaverReverseGeocodePage:
+    where = "naver_cloud:map-reversegeocode/v2/gc"
+    _check_reverse_geocode_status(body, secrets=secrets)
+    status_obj = f.require_object(body, "status", provider=CLOUD_PROVIDER, where=where)
+    st_kw = {"provider": CLOUD_PROVIDER, "where": f"{where} status"}
+    code = f.integer(status_obj, ("code",), **st_kw)
+    assert code is not None
+    status_name = f.text(status_obj, ("name",), **st_kw)
+    status_message = f.text(status_obj, ("message",), **st_kw)
+    rows = f.require_rows(body, "results", provider=CLOUD_PROVIDER, where=where, allow_absent=True)
+    check_schema_drift(
+        rows,
+        _REVERSE_GEOCODE_RESULT,
+        endpoint=f"{where} results",
+        provider=CLOUD_PROVIDER,
+        mode=schema_drift,
+    )
+    kw = {"provider": CLOUD_PROVIDER, "where": f"{where} results"}
+    s = _REVERSE_GEOCODE_RESULT
+    items: list[NaverReverseGeocodeItem] = []
+    for row in rows:
+        region = f.mapping(row, s["region"], **kw)
+        land = f.mapping(row, s["land"], **kw)
+        road_name = number1 = number2 = building_name = None
+        if land is not None:
+            road_name = f.text(land, ("name",), **kw)
+            number1 = f.text(land, ("number1",), **kw)
+            number2 = f.text(land, ("number2",), **kw)
+            addition0 = f.mapping(land, ("addition0",), **kw)
+            if addition0 is not None and f.text(addition0, ("type",), **kw) == "building":
+                building_name = f.text(addition0, ("value",), **kw)
+        items.append(
+            NaverReverseGeocodeItem(
+                name=f.text(row, s["name"], **kw),
+                area1=_area_name(region, "area1", f"{where} results.region"),
+                area2=_area_name(region, "area2", f"{where} results.region"),
+                area3=_area_name(region, "area3", f"{where} results.region"),
+                area4=_area_name(region, "area4", f"{where} results.region"),
+                road_name=road_name,
+                number1=number1,
+                number2=number2,
+                building_name=building_name,
+                raw=row,
+            )
+        )
+    return NaverReverseGeocodePage(
+        status_code=code,
+        status_name=status_name,
+        status_message=status_message,
+        results=tuple(items),
     )

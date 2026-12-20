@@ -18,15 +18,19 @@ from . import _fields as f
 from ._drift import RowSchema, SchemaDriftMode, check_schema_drift, validate_schema_drift_mode
 from ._http import HttpTransport, require_key
 from .exceptions import PlacesApiInvalidParameterError
-from .models import GeocodeResult, Place
+from .models import GeocodeResult, Place, ReverseGeocodeResult
 
 PROVIDER = "kakao"
 DEFAULT_BASE_URL = "https://dapi.kakao.com"
 KEYWORD_PATH = "/v2/local/search/keyword.json"
+CATEGORY_PATH = "/v2/local/search/category.json"
 ADDRESS_PATH = "/v2/local/search/address.json"
+COORD2ADDRESS_PATH = "/v2/local/geo/coord2address.json"
+COORD2REGION_PATH = "/v2/local/geo/coord2regioncode.json"
 
 KakaoSort = Literal["accuracy", "distance"]
 KakaoAnalyzeType = Literal["similar", "exact"]
+KakaoCoordSystem = Literal["WGS84", "WCONGNAMUL", "CONGNAMUL", "WTM", "TM"]
 
 # ---------------------------------------------------------------------------
 # "모델 필드 → 원천 키" 표. 파서는 이 표로 읽고, 같은 표로 응답 단위 형식 변경을 검사한다.
@@ -107,6 +111,63 @@ _ROAD = RowSchema(
         "x": ("x",),
         "y": ("y",),
     }
+)
+_COORD_META = RowSchema(
+    {
+        "total_count": ("total_count",),
+    },
+    verified=False,
+)
+_COORD2ADDR_DOC = RowSchema(
+    {
+        "road_address": ("road_address",),
+        "address": ("address",),
+    },
+    verified=False,
+)
+_COORD_JIBUN = RowSchema(
+    {
+        "address_name": ("address_name",),
+        "region_1depth_name": ("region_1depth_name",),
+        "region_2depth_name": ("region_2depth_name",),
+        "region_3depth_name": ("region_3depth_name",),
+        "mountain_yn": ("mountain_yn",),
+        "main_address_no": ("main_address_no",),
+        "sub_address_no": ("sub_address_no",),
+        "zip_code": ("zip_code",),
+    },
+    # zip_code: 구 우편번호라 원천이 생략하거나 빈 문자열을 줄 수 있다.
+    optional=frozenset({"zip_code"}),
+    verified=False,
+)
+_COORD_ROAD = RowSchema(
+    {
+        "address_name": ("address_name",),
+        "region_1depth_name": ("region_1depth_name",),
+        "region_2depth_name": ("region_2depth_name",),
+        "region_3depth_name": ("region_3depth_name",),
+        "road_name": ("road_name",),
+        "underground_yn": ("underground_yn",),
+        "main_building_no": ("main_building_no",),
+        "sub_building_no": ("sub_building_no",),
+        "building_name": ("building_name",),
+        "zone_no": ("zone_no",),
+    },
+    verified=False,
+)
+_REGION_DOC = RowSchema(
+    {
+        "region_type": ("region_type",),
+        "code": ("code",),
+        "address_name": ("address_name",),
+        "region_1depth_name": ("region_1depth_name",),
+        "region_2depth_name": ("region_2depth_name",),
+        "region_3depth_name": ("region_3depth_name",),
+        "region_4depth_name": ("region_4depth_name",),
+        "x": ("x",),
+        "y": ("y",),
+    },
+    verified=False,
 )
 
 
@@ -229,6 +290,102 @@ class KakaoAddressPage(BaseModel):
 
     meta: KakaoMeta
     documents: tuple[KakaoAddressDocument, ...]
+
+
+class KakaoCoordMeta(BaseModel):
+    """좌표 → 주소/행정구역 변환 결과 메타."""
+
+    model_config = ConfigDict(frozen=True)
+
+    total_count: int | None
+
+
+class KakaoCoordJibunAddress(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    address_name: str | None
+    region_1depth_name: str | None
+    region_2depth_name: str | None
+    region_3depth_name: str | None
+    mountain_yn: str | None
+    main_address_no: str | None
+    sub_address_no: str | None
+    zip_code: str | None = None
+
+
+class KakaoCoordRoadAddress(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    address_name: str | None
+    region_1depth_name: str | None
+    region_2depth_name: str | None
+    region_3depth_name: str | None
+    road_name: str | None
+    underground_yn: str | None
+    main_building_no: str | None
+    sub_building_no: str | None
+    building_name: str | None
+    zone_no: str | None
+
+
+class KakaoCoord2AddressDocument(BaseModel):
+    """좌표 → 주소 변환 문서 한 건."""
+
+    model_config = ConfigDict(frozen=True)
+
+    road_address: KakaoCoordRoadAddress | None
+    address: KakaoCoordJibunAddress | None
+    raw: dict[str, Any] = Field(repr=False)
+
+    def to_reverse_geocode_result(
+        self, *, lon: float | None = None, lat: float | None = None
+    ) -> ReverseGeocodeResult:
+        road_name = self.road_address.address_name if self.road_address else None
+        jibun_name = self.address.address_name if self.address else None
+        src = self.road_address or self.address
+        return ReverseGeocodeResult(
+            provider="kakao",
+            address=road_name or jibun_name,
+            road_address=road_name,
+            jibun_address=jibun_name,
+            region_1depth=src.region_1depth_name if src else None,
+            region_2depth=src.region_2depth_name if src else None,
+            region_3depth=src.region_3depth_name if src else None,
+            lon=lon,
+            lat=lat,
+            raw=self.raw,
+        )
+
+
+class KakaoCoord2AddressPage(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    meta: KakaoCoordMeta
+    documents: tuple[KakaoCoord2AddressDocument, ...]
+
+
+class KakaoRegionDocument(BaseModel):
+    """좌표 → 행정구역정보 변환 문서 한 건(법정동 B / 행정동 H)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    region_type: str | None = Field(description="H(행정동) 또는 B(법정동)")
+    code: str | None
+    address_name: str | None
+    region_1depth_name: str | None
+    region_2depth_name: str | None
+    region_3depth_name: str | None
+    region_4depth_name: str | None
+    x: float | None = Field(description="중심 경도")
+    y: float | None = Field(description="중심 위도")
+    raw: dict[str, Any] = Field(repr=False)
+
+
+class KakaoCoord2RegionPage(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    meta: KakaoCoordMeta
+    documents: tuple[KakaoRegionDocument, ...]
 
 
 def _kakao_error(body: Any) -> tuple[str | None, str | None, bool]:
@@ -356,6 +513,78 @@ class KakaoLocalClient:
         )
         return parse_address_response(body, schema_drift=self.schema_drift)
 
+    async def search_category(
+        self,
+        category_group_code: str,
+        *,
+        x: float | None = None,
+        y: float | None = None,
+        radius: int | None = None,
+        rect: str | None = None,
+        page: int | None = None,
+        size: int | None = None,
+        sort: KakaoSort | None = None,
+    ) -> KakaoKeywordPage:
+        """카테고리 그룹 코드로 장소를 검색한다(``/v2/local/search/category.json``).
+
+        ``x``/``y``는 중심 경도/위도, ``radius``는 0~20000m.
+        """
+        if not category_group_code or not category_group_code.strip():
+            raise PlacesApiInvalidParameterError(
+                "category_group_code is required", provider=PROVIDER
+            )
+        _check_range("page", page, 1, 45)
+        _check_range("size", size, 1, 15)
+        _check_range("radius", radius, 0, 20000)
+        params = {
+            "category_group_code": category_group_code,
+            "x": x,
+            "y": y,
+            "radius": radius,
+            "rect": rect,
+            "page": page,
+            "size": size,
+            "sort": sort,
+        }
+        body = await self._http.request_json(
+            "GET", self._base_url + CATEGORY_PATH, params=params
+        )
+        return parse_category_response(body, schema_drift=self.schema_drift)
+
+    async def coord_to_address(
+        self,
+        x: float,
+        y: float,
+        *,
+        input_coord: KakaoCoordSystem | None = None,
+    ) -> KakaoCoord2AddressPage:
+        """좌표를 주소로 변환한다(``/v2/local/geo/coord2address.json``). ``x``=경도, ``y``=위도."""
+        params: dict[str, Any] = {"x": x, "y": y, "input_coord": input_coord}
+        body = await self._http.request_json(
+            "GET", self._base_url + COORD2ADDRESS_PATH, params=params
+        )
+        return parse_coord2address_response(body, schema_drift=self.schema_drift)
+
+    async def coord_to_region(
+        self,
+        x: float,
+        y: float,
+        *,
+        input_coord: KakaoCoordSystem | None = None,
+        output_coord: KakaoCoordSystem | None = None,
+    ) -> KakaoCoord2RegionPage:
+        """좌표를 행정구역(법정동·행정동) 정보로 변환(``/v2/local/geo/coord2regioncode.json``)."""
+        params: dict[str, Any] = {
+            "x": x,
+            "y": y,
+            "input_coord": input_coord,
+            "output_coord": output_coord,
+        }
+        body = await self._http.request_json(
+            "GET", self._base_url + COORD2REGION_PATH, params=params
+        )
+        return parse_coord2region_response(body, schema_drift=self.schema_drift)
+
     async def search_places(self, query: str, *, limit: int = 15) -> list[Place]:
         """통합 계층: 키워드 검색 첫 페이지를 :class:`~placesapi.Place`로."""
         page = await self.search_keyword(query, size=limit)
@@ -365,6 +594,11 @@ class KakaoLocalClient:
         """통합 계층: 주소 검색 첫 페이지를 :class:`~placesapi.GeocodeResult`로."""
         page = await self.search_address(query, size=limit)
         return [doc.to_geocode_result() for doc in page.documents]
+
+    async def reverse_geocode(self, lon: float, lat: float) -> list[ReverseGeocodeResult]:
+        """통합 계층: 좌표 → 주소 변환 결과를 :class:`~placesapi.ReverseGeocodeResult`로."""
+        page = await self.coord_to_address(x=lon, y=lat)
+        return [doc.to_reverse_geocode_result(lon=lon, lat=lat) for doc in page.documents]
 
 
 # ---------------------------------------------------------------------------
@@ -386,10 +620,9 @@ def _parse_meta(
     )
 
 
-def parse_keyword_response(
-    body: dict[str, Any], *, schema_drift: SchemaDriftMode = "raise"
+def _parse_place_list_response(
+    body: dict[str, Any], *, where: str, schema_drift: SchemaDriftMode
 ) -> KakaoKeywordPage:
-    where = "kakao:search/keyword.json"
     rows = f.require_rows(body, "documents", provider=PROVIDER, where=where)
     meta = _parse_meta(body, _KEYWORD_META, where=where, mode=schema_drift)
     check_schema_drift(
@@ -416,6 +649,22 @@ def parse_keyword_response(
         for row in rows
     )
     return KakaoKeywordPage(meta=meta, documents=docs)
+
+
+def parse_keyword_response(
+    body: dict[str, Any], *, schema_drift: SchemaDriftMode = "raise"
+) -> KakaoKeywordPage:
+    return _parse_place_list_response(
+        body, where="kakao:search/keyword.json", schema_drift=schema_drift
+    )
+
+
+def parse_category_response(
+    body: dict[str, Any], *, schema_drift: SchemaDriftMode = "raise"
+) -> KakaoKeywordPage:
+    return _parse_place_list_response(
+        body, where="kakao:search/category.json", schema_drift=schema_drift
+    )
 
 
 def _parse_jibun(obj: dict[str, Any], where: str) -> KakaoJibunAddress:
@@ -486,3 +735,108 @@ def parse_address_response(
         for row, jibun, road in parsed
     )
     return KakaoAddressPage(meta=meta, documents=docs)
+
+
+def _parse_coord_meta(
+    body: dict[str, Any], *, where: str, mode: SchemaDriftMode
+) -> KakaoCoordMeta:
+    meta = f.require_object(body, "meta", provider=PROVIDER, where=where)
+    check_schema_drift([meta], _COORD_META, endpoint=f"{where} meta", provider=PROVIDER, mode=mode)
+    kw = {"provider": PROVIDER, "where": f"{where} meta"}
+    return KakaoCoordMeta(total_count=f.integer(meta, _COORD_META["total_count"], **kw))
+
+
+def _parse_coord_jibun(obj: dict[str, Any], where: str) -> KakaoCoordJibunAddress:
+    s = _COORD_JIBUN
+    kw = {"provider": PROVIDER, "where": where}
+    return KakaoCoordJibunAddress(**{name: f.text(obj, s[name], **kw) for name in s.fields})
+
+
+def _parse_coord_road(obj: dict[str, Any], where: str) -> KakaoCoordRoadAddress:
+    s = _COORD_ROAD
+    kw = {"provider": PROVIDER, "where": where}
+    return KakaoCoordRoadAddress(**{name: f.text(obj, s[name], **kw) for name in s.fields})
+
+
+def parse_coord2address_response(
+    body: dict[str, Any], *, schema_drift: SchemaDriftMode = "raise"
+) -> KakaoCoord2AddressPage:
+    where = "kakao:geo/coord2address.json"
+    rows = f.require_rows(body, "documents", provider=PROVIDER, where=where)
+    meta = _parse_coord_meta(body, where=where, mode=schema_drift)
+    check_schema_drift(
+        rows, _COORD2ADDR_DOC, endpoint=f"{where} documents", provider=PROVIDER, mode=schema_drift
+    )
+    s = _COORD2ADDR_DOC
+    kw = {"provider": PROVIDER, "where": f"{where} documents"}
+    jibun_rows: list[dict[str, Any]] = []
+    road_rows: list[dict[str, Any]] = []
+    parsed: list[tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any] | None]] = []
+    for row in rows:
+        jibun = f.mapping(row, s["address"], **kw)
+        road = f.mapping(row, s["road_address"], **kw)
+        if jibun is not None:
+            jibun_rows.append(jibun)
+        if road is not None:
+            road_rows.append(road)
+        parsed.append((row, jibun, road))
+    check_schema_drift(
+        jibun_rows,
+        _COORD_JIBUN,
+        endpoint=f"{where} documents.address",
+        provider=PROVIDER,
+        mode=schema_drift,
+    )
+    check_schema_drift(
+        road_rows,
+        _COORD_ROAD,
+        endpoint=f"{where} documents.road_address",
+        provider=PROVIDER,
+        mode=schema_drift,
+    )
+    docs = tuple(
+        KakaoCoord2AddressDocument(
+            road_address=(
+                _parse_coord_road(road, f"{where} documents.road_address")
+                if road is not None
+                else None
+            ),
+            address=(
+                _parse_coord_jibun(jibun, f"{where} documents.address")
+                if jibun is not None
+                else None
+            ),
+            raw=row,
+        )
+        for row, jibun, road in parsed
+    )
+    return KakaoCoord2AddressPage(meta=meta, documents=docs)
+
+
+def parse_coord2region_response(
+    body: dict[str, Any], *, schema_drift: SchemaDriftMode = "raise"
+) -> KakaoCoord2RegionPage:
+    where = "kakao:geo/coord2regioncode.json"
+    rows = f.require_rows(body, "documents", provider=PROVIDER, where=where)
+    meta = _parse_coord_meta(body, where=where, mode=schema_drift)
+    check_schema_drift(
+        rows, _REGION_DOC, endpoint=f"{where} documents", provider=PROVIDER, mode=schema_drift
+    )
+    s = _REGION_DOC
+    kw = {"provider": PROVIDER, "where": f"{where} documents"}
+    docs = tuple(
+        KakaoRegionDocument(
+            region_type=f.text(row, s["region_type"], **kw),
+            code=f.text(row, s["code"], **kw),
+            address_name=f.text(row, s["address_name"], **kw),
+            region_1depth_name=f.text(row, s["region_1depth_name"], **kw),
+            region_2depth_name=f.text(row, s["region_2depth_name"], **kw),
+            region_3depth_name=f.text(row, s["region_3depth_name"], **kw),
+            region_4depth_name=f.text(row, s["region_4depth_name"], **kw),
+            x=f.number(row, s["x"], **kw),
+            y=f.number(row, s["y"], **kw),
+            raw=row,
+        )
+        for row in rows
+    )
+    return KakaoCoord2RegionPage(meta=meta, documents=docs)

@@ -16,8 +16,10 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import email.utils
 import json
+import math
 import time
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
@@ -67,8 +69,12 @@ def parse_retry_after(value: str | None, *, now: float | None = None) -> float |
             when = email.utils.parsedate_to_datetime(value)
         except (TypeError, ValueError):
             return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=datetime.UTC)
         current = time.time() if now is None else now
         return max(0.0, when.timestamp() - current)
+    if not math.isfinite(seconds):
+        return None
     return max(0.0, seconds)
 
 
@@ -156,19 +162,25 @@ class HttpTransport:
         headers: Mapping[str, str] | None = None,
         params: Mapping[str, Any] | None = None,
         json_body: Mapping[str, Any] | None = None,
+        check_body: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """요청을 보내고 JSON 객체 본문을 돌려준다. 실패는 모두 :class:`PlacesApiError` 하위로.
 
         ``headers``는 키가 아닌 헤더만 받는다(키는 생성자의 ``auth_headers``).
+        ``check_body``를 주면 HTTP 200 본문 오류(예: NCP ``SYSTEM_ERROR``)도 재시도 루프 안에서
+        검사한다.
         """
         if self._closed:
             raise RuntimeError(f"{self.provider} client is closed")
         attempt = 0
         while True:
             try:
-                return await self._once(
+                body = await self._once(
                     method, url, headers=headers, params=params, json_body=json_body
                 )
+                if check_body is not None:
+                    check_body(body)
+                return body
             except (PlacesApiRateLimitError, PlacesApiServerError, PlacesApiConnectionError) as exc:
                 # PlacesApiTimeoutError는 PlacesApiNetworkError 하위라 아래에서 같이 다룬다.
                 if attempt >= self.max_retries:
@@ -207,10 +219,14 @@ class HttpTransport:
             response = await self._client.request(method, url, **kwargs)
         except httpx.TimeoutException as exc:
             error = PlacesApiTimeoutError(
-                f"{self.provider}: request timed out ({type(exc).__name__})"
+                f"{self.provider}: request timed out ({type(exc).__name__})",
+                url=url,
             )
         except httpx.HTTPError as exc:
-            error = PlacesApiConnectionError(f"{self.provider}: {type(exc).__name__}: {exc}")
+            error = PlacesApiConnectionError(
+                f"{self.provider}: {type(exc).__name__}: {exc}",
+                url=url,
+            )
         # except 블록 밖에서 올린다: httpx 예외(.request에 키 헤더)가 __context__로 남지 않는다.
         if error is not None:
             raise self._protect(error)
