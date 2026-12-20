@@ -8,11 +8,19 @@
 
 - 공통 역지오코딩 모델 `ReverseGeocodeResult`와 `ReverseGeocoder` 프로토콜(`reverse_geocode(lon, lat)`).
 - 카카오 로컬 확장: `search_category()`(`/v2/local/search/category.json`), `coord_to_address()`(`/v2/local/geo/coord2address.json`), `coord_to_region()`(`/v2/local/geo/coord2regioncode.json`), 통합 `reverse_geocode()`.
-- Google Places (New) / Geocoding 확장: `search_nearby()`(`places:searchNearby`), `get_place()`(`places/{place_id}`), `reverse_geocode_page()` 및 통합 `reverse_geocode()`(헤더 전용 API 키).
+- Google Places (New) / Geocoding 확장: `search_nearby()`(`places:searchNearby`), `get_place()`(`places/{place_id}`), `reverse_geocode_page()` 및 통합 `reverse_geocode()`(`_SecretQueryAuth` 쿼리 인증 + 엄격 마스킹), 루트 별칭 `GOOGLE_GEOCODE_BASE_URL`.
 - NCP Maps 확장: `NaverCloudGeocodeClient.reverse_geocode_page()`(`/map-reversegeocode/v2/gc`) 및 통합 `reverse_geocode()`.
 
 ### 수정
 
+- Google Maps Geocoding v3(`reverse_geocode_page`)가 레거시 엔드포인트 요구사항에 맞게 `_SecretQueryAuth`로 `key` 쿼리를 주입하도록 수정(헤더 단독 인증 시 `REQUEST_DENIED` 해결).
+- HTTP 200 본문 오류 검사(`_check_geocode_status`, `_check_reverse_geocode_status`)를 `HttpTransport.request_json` 내부 보호 경로로 옮겨 traceback 지역 변수 키 노출을 차단하고 `exc.url`을 채움.
+- `redact()`가 원문뿐 아니라 percent-encoded 키 문자열도 마스킹하도록 보강.
+- `GooglePlacesClient.get_place()`의 `place_id` 검증을 `[A-Za-z0-9_-]+` 허용 목록으로 강화하여 쿼리/프래그먼트/경로 주입 차단.
+- 모든 좌표·정수·반경 파라미터에 유한성(`NaN`/`Inf`), WGS84 범위, `bool` 거부 검증 추가; `search_nearby` 타입 목록 인자에 `str` 전달 거부.
+- Google Geocoding `REQUEST_DENIED`→`PlacesApiAuthError`, `OVER_DAILY_LIMIT`→`PlacesApiRateLimitError`, 비-2xx Geocoding 오류 본문 파싱, `status=="OK"`/`code==0`에서 `results` 누락 시 `PlacesApiParseError` 발생 및 중첩 스키마 검사 추가.
+- 카카오 `coord2address`의 `region_1depth`/`2depth`/`3depth` 필드별 폴백, 구글 `address_components` 행정구역 추출, NCP `roadaddr` 포맷 및 산번지(`land.type=="2"`) `산` 접두사 지원.
+- 2026-12-20 실키 live E2E 검증 통과에 따라 카카오 `coord2address`/`coord2regioncode` 및 구글 `reverse_geocode` 스키마를 `verified=True`로 승격.
 - `parse_retry_after()`가 비유한(`nan`/`inf`) 문자열을 거부하고 타임존 없는 HTTP-date를 UTC로 해석하도록 수정.
 - `HttpTransport._once()`의 `PlacesApiTimeoutError`/`PlacesApiConnectionError`에도 `url` 속성(키 마스킹)을 채움.
 - `NaverCloudGeocodeClient.geocode_page()`의 HTTP 200 `SYSTEM_ERROR`가 `HttpTransport`의 `max_retries` 재시도 루프를 타도록 수정.

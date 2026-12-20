@@ -2,7 +2,7 @@
 
 provider별 타입 클라이언트(:class:`KakaoLocalClient`, :class:`NaverLocalSearchClient`,
 :class:`NaverCloudGeocodeClient`, :class:`GooglePlacesClient`)와 얇은 공통 모델
-(:class:`Place`, :class:`GeocodeResult`)을 제공한다.
+(:class:`Place`, :class:`GeocodeResult`, :class:`ReverseGeocodeResult`)을 제공한다.
 """
 
 from __future__ import annotations
@@ -37,6 +37,9 @@ from .google import (
     GooglePlace,
     GooglePlacesClient,
     GoogleTextSearchPage,
+)
+from .google import (
+    DEFAULT_GEOCODE_BASE_URL as GOOGLE_GEOCODE_BASE_URL,
 )
 from .kakao import (
     KakaoAddressDocument,
@@ -110,6 +113,7 @@ __all__ = [
     "DEFAULT_FIELD_MASK",
     "DEFAULT_GEOCODE_BASE_URL",
     "DEFAULT_PLACE_DETAIL_FIELD_MASK",
+    "GOOGLE_GEOCODE_BASE_URL",
     "MAPS_GEOCODE_BASE_URL",
     "TRANSIENT_ERRORS",
     "GeocodeProvider",

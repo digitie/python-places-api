@@ -1,10 +1,13 @@
 """provider 클라이언트가 공유하는 HTTP 전송 계층.
 
-- 키는 헤더로만 보낸다(URL·쿼리에 싣지 않는다). 오류 메시지·속성에서 키 문자열을 지운다.
-- 키 헤더는 :class:`_SecretHeaderAuth`(``httpx.Auth``)가 요청 직전에 붙인다. 그래서 우리 함수의
-  frame 지역 변수에 키가 든 평문 헤더 dict가 없고(오류 수집기가 traceback 지역 변수를 repr해도
-  안전), 타입 예외는 ``except`` 블록 **밖에서** 올려 ``__context__``/``__cause__``가 None이다 —
-  httpx 예외(요청 헤더를 품은 ``.request``)가 예외 사슬로 새지 않는다.
+- 기본은 키를 헤더로만 보낸다(URL·쿼리에 싣지 않는다). 레거시 쿼리 인증이 필요한 엔드포인트
+  (예: Google Maps Geocoding v3)도 :class:`_SecretQueryAuth`(``httpx.Auth``)로 요청 직전에만
+  붙이고, 오류 메시지·``code``·``url``에서 원문과 percent-encoded 키 문자열을 모두 지운다.
+- 키 헤더·쿼리는 :class:`_SecretHeaderAuth` / :class:`_SecretQueryAuth`(``httpx.Auth``)가 요청
+  직전에 붙인다. 그래서 우리 함수의 frame 지역 변수에 키가 든 평문 dict·tuple이 없고(오류
+  수집기가 traceback 지역 변수를 repr해도 안전), 타입 예외는 ``except`` 블록 **밖에서** 올려
+  ``__context__``/``__cause__``가 None이다 — httpx 예외(요청 헤더/URL을 품은 ``.request``)가
+  예외 사슬로 새지 않는다.
 - 상태 코드를 타입 예외로 바꾼다: 401/403 → 인증, 429 → 한도(``Retry-After`` 반영),
   400/404/405/422 → 잘못된 요청, 5xx → 서버, 그 밖 4xx → 잘못된 요청.
 - 재시도는 기본 꺼짐(``max_retries=0``). 이 API들은 호출 수로 과금·쿼터를 세므로 재시도 여부는
@@ -21,6 +24,7 @@ import email.utils
 import json
 import math
 import time
+import urllib.parse
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
@@ -32,6 +36,7 @@ from .exceptions import (
     PlacesApiConfigError,
     PlacesApiConnectionError,
     PlacesApiError,
+    PlacesApiInvalidParameterError,
     PlacesApiParseError,
     PlacesApiRateLimitError,
     PlacesApiServerError,
@@ -48,10 +53,17 @@ ErrorDetail = tuple[str | None, str | None, bool]
 ErrorExtractor = Callable[[Any], ErrorDetail]
 
 
-def redact(text: str, secrets: Iterable[str | None]) -> str:
+def redact(text: str, secrets: Iterable[str | _Secret | None]) -> str:
     for secret in secrets:
-        if secret:
-            text = text.replace(secret, "<REDACTED>")
+        if secret is None:
+            continue
+        raw = secret.reveal() if isinstance(secret, _Secret) else secret
+        if not raw:
+            continue
+        text = text.replace(raw, "<REDACTED>")
+        for encoded in (urllib.parse.quote(raw, safe=""), urllib.parse.quote_plus(raw)):
+            if encoded != raw:
+                text = text.replace(encoded, "<REDACTED>")
     return text
 
 
@@ -86,6 +98,55 @@ def require_key(value: str | None, *, name: str, provider: str) -> str:
     return key
 
 
+def validate_int_range(
+    provider: str, name: str, value: int | None, low: int, high: int
+) -> None:
+    if value is None:
+        return
+    if isinstance(value, bool) or not isinstance(value, int) or not (low <= value <= high):
+        raise PlacesApiInvalidParameterError(
+            f"{name} must be between {low} and {high}, got {value!r}", provider=provider
+        )
+
+
+def validate_finite_float(
+    provider: str,
+    name: str,
+    value: float,
+    *,
+    low: float | None = None,
+    high: float | None = None,
+    exclusive_low: bool = False,
+) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise PlacesApiInvalidParameterError(
+            f"{name} must be a finite number, got {value!r}", provider=provider
+        )
+    if low is not None and (value <= low if exclusive_low else value < low):
+        op = ">" if exclusive_low else ">="
+        raise PlacesApiInvalidParameterError(
+            f"{name} must be {op} {low}, got {value!r}", provider=provider
+        )
+    if high is not None and value > high:
+        raise PlacesApiInvalidParameterError(
+            f"{name} must be <= {high}, got {value!r}", provider=provider
+        )
+
+
+def validate_wgs84(
+    provider: str,
+    lon: float | None,
+    lat: float | None,
+    *,
+    lon_name: str = "lon",
+    lat_name: str = "lat",
+) -> None:
+    if lon is not None:
+        validate_finite_float(provider, lon_name, lon, low=-180.0, high=180.0)
+    if lat is not None:
+        validate_finite_float(provider, lat_name, lat, low=-90.0, high=90.0)
+
+
 class _Secret:
     """repr·str에 값을 드러내지 않는 문자열 상자."""
 
@@ -118,6 +179,21 @@ class _SecretHeaderAuth(httpx.Auth):
         return f"_SecretHeaderAuth({', '.join(name for name, _ in self._headers)})"
 
 
+class _SecretQueryAuth(httpx.Auth):
+    """키 쿼리 파라미터를 요청 직전에 붙이는 httpx 인증. repr에 값이 없다."""
+
+    def __init__(self, param: str, value: str) -> None:
+        self._param = param
+        self._value = _Secret(value)
+
+    def auth_flow(self, request: httpx.Request) -> Any:
+        request.url = request.url.copy_add_param(self._param, self._value.reveal())
+        yield request
+
+    def __repr__(self) -> str:
+        return f"_SecretQueryAuth({self._param})"
+
+
 class HttpTransport:
     """한 provider 클라이언트가 소유하는 전송 객체."""
 
@@ -136,7 +212,7 @@ class HttpTransport:
         if max_retries < 0:
             raise ValueError("max_retries must be >= 0")
         self.provider = provider
-        self._secrets = secrets
+        self._secrets: tuple[_Secret, ...] = tuple(_Secret(s) for s in secrets if s)
         self._auth = _SecretHeaderAuth(auth_headers)
         self._extract_error = extract_error
         self._timeout = timeout
@@ -162,13 +238,14 @@ class HttpTransport:
         headers: Mapping[str, str] | None = None,
         params: Mapping[str, Any] | None = None,
         json_body: Mapping[str, Any] | None = None,
-        check_body: Callable[[dict[str, Any]], None] | None = None,
+        check_body: Callable[[dict[str, Any]], PlacesApiError | None] | None = None,
+        auth: httpx.Auth | None = None,
     ) -> dict[str, Any]:
         """요청을 보내고 JSON 객체 본문을 돌려준다. 실패는 모두 :class:`PlacesApiError` 하위로.
 
-        ``headers``는 키가 아닌 헤더만 받는다(키는 생성자의 ``auth_headers``).
+        ``headers``는 키가 아닌 헤더만 받는다(키는 생성자의 ``auth_headers`` 또는 ``auth``).
         ``check_body``를 주면 HTTP 200 본문 오류(예: NCP ``SYSTEM_ERROR``)도 재시도 루프 안에서
-        검사한다.
+        검사하고, 반환된 예외는 키 마스킹 후 본문 지역 변수를 지우고 올린다.
         """
         if self._closed:
             raise RuntimeError(f"{self.provider} client is closed")
@@ -176,10 +253,16 @@ class HttpTransport:
         while True:
             try:
                 body = await self._once(
-                    method, url, headers=headers, params=params, json_body=json_body
+                    method, url, headers=headers, params=params, json_body=json_body, auth=auth
                 )
                 if check_body is not None:
-                    check_body(body)
+                    body_error = check_body(body)
+                    if body_error is not None:
+                        if body_error.url is None:
+                            body_error.url = url
+                        error = self._protect(body_error)
+                        del body, body_error
+                        raise error
                 return body
             except (PlacesApiRateLimitError, PlacesApiServerError, PlacesApiConnectionError) as exc:
                 # PlacesApiTimeoutError는 PlacesApiNetworkError 하위라 아래에서 같이 다룬다.
@@ -206,8 +289,12 @@ class HttpTransport:
         headers: Mapping[str, str] | None,
         params: Mapping[str, Any] | None,
         json_body: Mapping[str, Any] | None,
+        auth: httpx.Auth | None = None,
     ) -> dict[str, Any]:
-        kwargs: dict[str, Any] = {"headers": dict(headers or {}), "auth": self._auth}
+        kwargs: dict[str, Any] = {
+            "headers": dict(headers or {}),
+            "auth": self._auth if auth is None else auth,
+        }
         if params is not None:
             kwargs["params"] = {k: v for k, v in params.items() if v is not None}
         if json_body is not None:
@@ -299,9 +386,10 @@ def raise_body_error(
     message: str,
     *,
     provider: str,
-    secrets: tuple[str, ...],
+    secrets: Iterable[str | _Secret] = (),
     code: str | None = None,
     http_status: int | None = None,
+    url: str | None = None,
 ) -> PlacesApiError:
     """HTTP 200 본문의 오류(예: NCP ``status != "OK"``)를 키를 지운 예외로 만든다."""
     text = redact(message, secrets)
@@ -310,4 +398,5 @@ def raise_body_error(
         provider=provider,
         code=redact(code, secrets) if code else None,
         http_status=http_status,
+        url=redact(url, secrets) if url else None,
     )

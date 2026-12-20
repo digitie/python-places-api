@@ -1,8 +1,8 @@
-"""카카오 로컬 API — 키워드 장소 검색, 주소 검색.
+"""카카오 로컬 API — 키워드·카테고리 장소 검색, 주소 검색, 좌표 → 주소·행정구역 변환.
 
 - 인증: ``Authorization: KakaoAK {REST API 키}`` 헤더.
 - 좌표: 응답 ``x``=경도, ``y``=위도(WGS84, 문자열). 이 라이브러리는 실수로 바꾼다.
-- 페이지: 키워드 검색 ``page`` 1~45, ``size`` 1~15. 주소 검색 ``page`` 1~45, ``size`` 1~30.
+- 페이지: 키워드·카테고리 검색 ``page`` 1~45, ``size`` 1~15. 주소 검색 ``page`` 1~45, ``size`` 1~30.
   ``meta.pageable_count``(최대 45쪽 분량)가 ``total_count``보다 작을 수 있다 — 전체를 다 볼 수
   없다는 뜻이니 소비자가 ``is_end``와 함께 판단한다.
 """
@@ -16,7 +16,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import _fields as f
 from ._drift import RowSchema, SchemaDriftMode, check_schema_drift, validate_schema_drift_mode
-from ._http import HttpTransport, require_key
+from ._http import (
+    HttpTransport,
+    require_key,
+    validate_finite_float,
+    validate_int_range,
+    validate_wgs84,
+)
 from .exceptions import PlacesApiInvalidParameterError
 from .models import GeocodeResult, Place, ReverseGeocodeResult
 
@@ -115,15 +121,13 @@ _ROAD = RowSchema(
 _COORD_META = RowSchema(
     {
         "total_count": ("total_count",),
-    },
-    verified=False,
+    }
 )
 _COORD2ADDR_DOC = RowSchema(
     {
         "road_address": ("road_address",),
         "address": ("address",),
-    },
-    verified=False,
+    }
 )
 _COORD_JIBUN = RowSchema(
     {
@@ -138,7 +142,6 @@ _COORD_JIBUN = RowSchema(
     },
     # zip_code: 구 우편번호라 원천이 생략하거나 빈 문자열을 줄 수 있다.
     optional=frozenset({"zip_code"}),
-    verified=False,
 )
 _COORD_ROAD = RowSchema(
     {
@@ -152,8 +155,7 @@ _COORD_ROAD = RowSchema(
         "sub_building_no": ("sub_building_no",),
         "building_name": ("building_name",),
         "zone_no": ("zone_no",),
-    },
-    verified=False,
+    }
 )
 _REGION_DOC = RowSchema(
     {
@@ -166,8 +168,7 @@ _REGION_DOC = RowSchema(
         "region_4depth_name": ("region_4depth_name",),
         "x": ("x",),
         "y": ("y",),
-    },
-    verified=False,
+    }
 )
 
 
@@ -340,17 +341,27 @@ class KakaoCoord2AddressDocument(BaseModel):
     def to_reverse_geocode_result(
         self, *, lon: float | None = None, lat: float | None = None
     ) -> ReverseGeocodeResult:
-        road_name = self.road_address.address_name if self.road_address else None
-        jibun_name = self.address.address_name if self.address else None
-        src = self.road_address or self.address
+        road = self.road_address
+        jibun = self.address
+        road_name = road.address_name if road else None
+        jibun_name = jibun.address_name if jibun else None
         return ReverseGeocodeResult(
             provider="kakao",
             address=road_name or jibun_name,
             road_address=road_name,
             jibun_address=jibun_name,
-            region_1depth=src.region_1depth_name if src else None,
-            region_2depth=src.region_2depth_name if src else None,
-            region_3depth=src.region_3depth_name if src else None,
+            region_1depth=(
+                (road.region_1depth_name if road else None)
+                or (jibun.region_1depth_name if jibun else None)
+            ),
+            region_2depth=(
+                (road.region_2depth_name if road else None)
+                or (jibun.region_2depth_name if jibun else None)
+            ),
+            region_3depth=(
+                (road.region_3depth_name if road else None)
+                or (jibun.region_3depth_name if jibun else None)
+            ),
             lon=lon,
             lat=lat,
             raw=self.raw,
@@ -400,10 +411,15 @@ def _kakao_error(body: Any) -> tuple[str | None, str | None, bool]:
 
 
 def _check_range(name: str, value: int | None, low: int, high: int) -> None:
-    if value is not None and not (low <= value <= high):
-        raise PlacesApiInvalidParameterError(
-            f"{name} must be between {low} and {high}, got {value}", provider=PROVIDER
-        )
+    validate_int_range(PROVIDER, name, value, low, high)
+
+
+def _check_coord(x: float, y: float, input_coord: KakaoCoordSystem | None) -> None:
+    if input_coord is None or input_coord == "WGS84":
+        validate_wgs84(PROVIDER, x, y, lon_name="x", lat_name="y")
+    else:
+        validate_finite_float(PROVIDER, "x", x)
+        validate_finite_float(PROVIDER, "y", y)
 
 
 class KakaoLocalClient:
@@ -426,13 +442,13 @@ class KakaoLocalClient:
         schema_drift: SchemaDriftMode = "raise",
         base_url: str = DEFAULT_BASE_URL,
     ) -> None:
-        self._key = require_key(rest_api_key, name="rest_api_key", provider=PROVIDER)
+        key = require_key(rest_api_key, name="rest_api_key", provider=PROVIDER)
         self.schema_drift = validate_schema_drift_mode(schema_drift)
         self._base_url = base_url.rstrip("/")
         self._http = HttpTransport(
             provider=PROVIDER,
-            secrets=(self._key,),
-            auth_headers={"Authorization": f"KakaoAK {self._key}"},
+            secrets=(key,),
+            auth_headers={"Authorization": f"KakaoAK {key}"},
             extract_error=_kakao_error,
             http_client=http_client,
             timeout=timeout,
@@ -472,6 +488,7 @@ class KakaoLocalClient:
         """
         if not query or not query.strip():
             raise PlacesApiInvalidParameterError("query is required", provider=PROVIDER)
+        validate_wgs84(PROVIDER, x, y, lon_name="x", lat_name="y")
         _check_range("page", page, 1, 45)
         _check_range("size", size, 1, 15)
         _check_range("radius", radius, 0, 20000)
@@ -533,6 +550,7 @@ class KakaoLocalClient:
             raise PlacesApiInvalidParameterError(
                 "category_group_code is required", provider=PROVIDER
             )
+        validate_wgs84(PROVIDER, x, y, lon_name="x", lat_name="y")
         _check_range("page", page, 1, 45)
         _check_range("size", size, 1, 15)
         _check_range("radius", radius, 0, 20000)
@@ -559,6 +577,7 @@ class KakaoLocalClient:
         input_coord: KakaoCoordSystem | None = None,
     ) -> KakaoCoord2AddressPage:
         """좌표를 주소로 변환한다(``/v2/local/geo/coord2address.json``). ``x``=경도, ``y``=위도."""
+        _check_coord(x, y, input_coord)
         params: dict[str, Any] = {"x": x, "y": y, "input_coord": input_coord}
         body = await self._http.request_json(
             "GET", self._base_url + COORD2ADDRESS_PATH, params=params
@@ -574,6 +593,7 @@ class KakaoLocalClient:
         output_coord: KakaoCoordSystem | None = None,
     ) -> KakaoCoord2RegionPage:
         """좌표를 행정구역(법정동·행정동) 정보로 변환(``/v2/local/geo/coord2regioncode.json``)."""
+        _check_coord(x, y, input_coord)
         params: dict[str, Any] = {
             "x": x,
             "y": y,

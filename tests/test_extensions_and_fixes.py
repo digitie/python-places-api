@@ -9,21 +9,27 @@ import httpx
 import pytest
 
 from placesapi import (
+    GOOGLE_GEOCODE_BASE_URL,
     GooglePlacesClient,
     KakaoLocalClient,
     NaverCloudGeocodeClient,
+    NaverLocalSearchClient,
+    PlacesApiAuthError,
     PlacesApiBadRequestError,
     PlacesApiConnectionError,
     PlacesApiInvalidParameterError,
     PlacesApiParseError,
     PlacesApiRateLimitError,
+    PlacesApiSchemaDriftWarning,
     PlacesApiServerError,
     PlacesApiTimeoutError,
     ReverseGeocoder,
     ReverseGeocodeResult,
 )
-from placesapi._http import parse_retry_after
+from placesapi._http import parse_retry_after, redact
+from placesapi.google import parse_reverse_geocode_response as parse_google_reverse_geocode
 from placesapi.google import parse_text_search_response
+from placesapi.naver import parse_reverse_geocode_response as parse_naver_reverse_geocode
 
 
 def _mock_client(handler: httpx.AsyncBaseTransport | object) -> httpx.AsyncClient:
@@ -331,7 +337,7 @@ async def test_google_search_nearby_and_get_place() -> None:
     assert captured[1].headers["X-Goog-FieldMask"].startswith("id,")
 
 
-async def test_google_reverse_geocode_header_only_and_status_errors() -> None:
+async def test_google_reverse_geocode_query_auth_and_status_errors() -> None:
     captured: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -351,6 +357,14 @@ async def test_google_reverse_geocode_header_only_and_status_errors() -> None:
             return httpx.Response(
                 200, json={"status": "INVALID_REQUEST", "error_message": "bad param"}
             )
+        if latlng == "4.0,4.0":
+            return httpx.Response(
+                200, json={"status": "REQUEST_DENIED", "error_message": "api key invalid"}
+            )
+        if latlng == "5.0,5.0":
+            return httpx.Response(
+                200, json={"status": "OVER_DAILY_LIMIT", "error_message": "billing cap"}
+            )
         return httpx.Response(
             200,
             json={
@@ -360,7 +374,11 @@ async def test_google_reverse_geocode_header_only_and_status_errors() -> None:
                         "place_id": "ChIJtest1",
                         "formatted_address": "대한민국 부산광역시 사하구 감내2로 203",
                         "geometry": {"location": {"lat": 35.0975, "lng": 129.0105}},
-                        "address_components": [],
+                        "address_components": [
+                            {"long_name": "부산광역시", "types": ["administrative_area_level_1"]},
+                            {"long_name": "사하구", "types": ["sublocality_level_1"]},
+                            {"long_name": "감천동", "types": ["sublocality_level_2"]},
+                        ],
                         "types": ["street_address"],
                     }
                 ],
@@ -373,16 +391,27 @@ async def test_google_reverse_geocode_header_only_and_status_errors() -> None:
         assert len(results) == 1
         assert results[0].provider == "google"
         assert results[0].formatted_address == "대한민국 부산광역시 사하구 감내2로 203"
-        assert "key" not in captured[0].url.params
-        assert captured[0].headers["X-Goog-Api-Key"] == "g-secret-key"
+        assert results[0].region_1depth == "부산광역시"
+        assert results[0].region_2depth == "사하구"
+        assert results[0].region_3depth == "감천동"
+        assert captured[0].url.params["key"] == "g-secret-key"
+        assert "X-Goog-Api-Key" not in captured[0].headers
 
         assert await client.reverse_geocode(0.0, 0.0) == []
-        with pytest.raises(PlacesApiRateLimitError):
+        with pytest.raises(PlacesApiRateLimitError) as rl_exc:
             await client.reverse_geocode(1.0, 1.0)
+        assert rl_exc.value.url == f"{GOOGLE_GEOCODE_BASE_URL}/maps/api/geocode/json"
         with pytest.raises(PlacesApiServerError):
             await client.reverse_geocode(2.0, 2.0)
         with pytest.raises(PlacesApiBadRequestError):
             await client.reverse_geocode(3.0, 3.0)
+        with pytest.raises(PlacesApiAuthError) as auth_exc:
+            await client.reverse_geocode(4.0, 4.0)
+        assert auth_exc.value.code == "REQUEST_DENIED"
+        assert auth_exc.value.url == f"{GOOGLE_GEOCODE_BASE_URL}/maps/api/geocode/json"
+        with pytest.raises(PlacesApiRateLimitError) as daily_exc:
+            await client.reverse_geocode(5.0, 5.0)
+        assert daily_exc.value.code == "OVER_DAILY_LIMIT"
 
 
 # ---------------------------------------------------------------------------
@@ -442,13 +471,241 @@ async def test_naver_cloud_reverse_geocode_and_errors() -> None:
         results = await c.reverse_geocode(129.0105, 35.0975)
         assert len(results) == 1
         assert results[0].provider == "naver_cloud"
-        assert results[0].road_address == "부산광역시 사하구 감천동 감내2로 203"
+        assert results[0].road_address == "부산광역시 사하구 감내2로 203"
         assert results[0].region_1depth == "부산광역시"
         assert results[0].region_2depth == "사하구"
         assert results[0].region_3depth == "감천동"
 
         assert await c.reverse_geocode(0.0, 0.0) == []
-        with pytest.raises(PlacesApiServerError):
+        with pytest.raises(PlacesApiServerError) as srv_exc:
             await c.reverse_geocode(1.0, 1.0)
-        with pytest.raises(PlacesApiBadRequestError):
+        assert srv_exc.value.url == "https://naveropenapi.apigw.ntruss.com/map-reversegeocode/v2/gc"
+        with pytest.raises(PlacesApiBadRequestError) as bad_exc:
             await c.reverse_geocode(2.0, 2.0)
+        assert bad_exc.value.url == "https://naveropenapi.apigw.ntruss.com/map-reversegeocode/v2/gc"
+
+
+# ---------------------------------------------------------------------------
+# 적대 리뷰 2차(보안·계약·검증) 회귀 시험
+# ---------------------------------------------------------------------------
+
+
+async def test_google_get_place_rejects_url_injection_characters() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("network must not be called")
+
+    async with GooglePlacesClient("g-secret", http_client=_mock_client(handler)) as client:
+        for bad_id in (
+            "",
+            "   ",
+            "places/",
+            "../other",
+            "abc?key=evil",
+            "abc#frag",
+            r"abc\def",
+            "abc%2fdef",
+            "abc:searchText",
+            ".",
+            "abc\x00def",
+        ):
+            with pytest.raises(PlacesApiInvalidParameterError, match="invalid place_id"):
+                await client.get_place(bad_id)
+
+
+async def test_google_search_nearby_rejects_str_types_and_invalid_coords_or_bool() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("network must not be called")
+
+    async with GooglePlacesClient("g-secret", http_client=_mock_client(handler)) as client:
+        with pytest.raises(PlacesApiInvalidParameterError):
+            await client.search_nearby(35.0, 129.0, 500.0, included_types="cafe")
+        with pytest.raises(PlacesApiInvalidParameterError):
+            await client.search_nearby(35.0, 129.0, 500.0, excluded_types="bar")
+        with pytest.raises(PlacesApiInvalidParameterError):
+            await client.search_nearby(35.0, 129.0, 500.0, included_primary_types="cafe")
+        with pytest.raises(PlacesApiInvalidParameterError):
+            await client.search_nearby(35.0, 129.0, 500.0, excluded_primary_types="bar")
+        # 한국 경도/위도를 거꾸로 넣으면 즉시 차단
+        with pytest.raises(PlacesApiInvalidParameterError):
+            await client.search_nearby(129.0105, 35.0975, 500.0)
+        # NaN / Inf / bool 차단
+        for bad_lat, bad_lon, bad_radius in (
+            (float("nan"), 129.0, 500.0),
+            (35.0, float("inf"), 500.0),
+            (True, 129.0, 500.0),
+            (35.0, False, 500.0),
+            (35.0, 129.0, True),
+            (35.0, 129.0, float("nan")),
+            (35.0, 129.0, float("inf")),
+        ):
+            with pytest.raises(PlacesApiInvalidParameterError):
+                await client.search_nearby(bad_lat, bad_lon, bad_radius)
+        with pytest.raises(PlacesApiInvalidParameterError):
+            await client.search_nearby(35.0, 129.0, 500.0, max_result_count=True)
+        with pytest.raises(PlacesApiInvalidParameterError):
+            await client.text_search("부산", page_size=True)
+        with pytest.raises(PlacesApiInvalidParameterError):
+            await client.reverse_geocode_page(float("nan"), 35.0)
+        with pytest.raises(PlacesApiInvalidParameterError):
+            await client.reverse_geocode_page(181.0, 35.0)
+
+
+async def test_kakao_and_naver_coord_and_bool_validation() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"meta": {"total_count": 0}, "documents": []})
+
+    async with KakaoLocalClient("k-key", http_client=_mock_client(handler)) as kakao:
+        for bad in (float("nan"), float("inf"), -181.0, True):
+            with pytest.raises(PlacesApiInvalidParameterError):
+                await kakao.coord_to_address(bad, 35.0)
+        with pytest.raises(PlacesApiInvalidParameterError):
+            await kakao.coord_to_region(129.0, 91.0)
+        with pytest.raises(PlacesApiInvalidParameterError):
+            await kakao.search_keyword("부산", page=True)
+        with pytest.raises(PlacesApiInvalidParameterError):
+            await kakao.search_category("CE7", size=True)
+        # 비-WGS84 좌표계(WTM 등)는 범위 >180 허용하되 NaN/Inf/bool은 차단
+        page = await kakao.coord_to_address(200000.0, 450000.0, input_coord="WTM")
+        assert page.documents == ()
+        with pytest.raises(PlacesApiInvalidParameterError):
+            await kakao.coord_to_address(float("inf"), 450000.0, input_coord="WTM")
+
+    async with NaverLocalSearchClient("id", "sec", http_client=_mock_client(handler)) as nsearch:
+        with pytest.raises(PlacesApiInvalidParameterError):
+            await nsearch.search("부산", display=True)
+
+    async with NaverCloudGeocodeClient("id", "key", http_client=_mock_client(handler)) as ncp:
+        with pytest.raises(PlacesApiInvalidParameterError):
+            await ncp.geocode_page("부산", count=True)
+        with pytest.raises(PlacesApiInvalidParameterError):
+            await ncp.geocode_page("부산", coordinate=(float("nan"), 35.0))
+        with pytest.raises(PlacesApiInvalidParameterError):
+            await ncp.reverse_geocode_page(129.0, -95.0)
+
+
+async def test_google_non_2xx_geocode_error_extraction() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            json={"status": "OVER_DAILY_LIMIT", "error_message": "daily quota hit"},
+        )
+
+    async with GooglePlacesClient("g-secret", http_client=_mock_client(handler)) as client:
+        with pytest.raises(PlacesApiRateLimitError) as exc_info:
+            await client.reverse_geocode_page(129.0105, 35.0975)
+    assert exc_info.value.code == "OVER_DAILY_LIMIT"
+    assert "daily quota hit" in exc_info.value.message
+
+
+def test_reverse_geocode_missing_results_on_ok_raises_and_nested_drift() -> None:
+    with pytest.raises(PlacesApiParseError):
+        parse_google_reverse_geocode({"status": "OK"})
+    with pytest.raises(PlacesApiParseError):
+        parse_naver_reverse_geocode({"status": {"code": 0, "name": "ok", "message": "done"}})
+
+    # Google location missing lat/lng raises PlacesApiParseError
+    with pytest.raises(PlacesApiParseError, match="location without lat/lng"):
+        parse_google_reverse_geocode(
+            {
+                "status": "OK",
+                "results": [
+                    {
+                        "formatted_address": "x",
+                        "geometry": {"location": {"lat": 35.0}},
+                    }
+                ],
+            },
+            schema_drift="warn",
+        )
+
+    # NCP nested region/land schema drift emits warning (unverified schemas)
+    with pytest.warns(PlacesApiSchemaDriftWarning):
+        parse_naver_reverse_geocode(
+            {
+                "status": {"code": 0, "name": "ok", "message": "done"},
+                "results": [
+                    {
+                        "name": "addr",
+                        "code": {"id": "1"},
+                        "region": {"wrong": {}},
+                        "land": {"type": "2", "number1": "10", "number2": "13"},
+                    }
+                ],
+            }
+        )
+
+
+def test_kakao_coord2address_per_field_region_fallback() -> None:
+    from placesapi.kakao import parse_coord2address_response
+
+    page = parse_coord2address_response(
+        {
+            "meta": {"total_count": 1},
+            "documents": [
+                {
+                    "road_address": {
+                        "address_name": "부산 사하구 감내2로 203",
+                        "region_1depth_name": "부산",
+                        "region_2depth_name": "사하구",
+                        "region_3depth_name": "",
+                        "road_name": "감내2로",
+                        "underground_yn": "N",
+                        "main_building_no": "203",
+                        "sub_building_no": "",
+                        "building_name": "",
+                        "zone_no": "49368",
+                    },
+                    "address": {
+                        "address_name": "부산 사하구 감천동 10-13",
+                        "region_1depth_name": "부산",
+                        "region_2depth_name": "사하구",
+                        "region_3depth_name": "감천동",
+                        "mountain_yn": "N",
+                        "main_address_no": "10",
+                        "sub_address_no": "13",
+                        "zip_code": "",
+                    },
+                }
+            ],
+        }
+    )
+    res = page.documents[0].to_reverse_geocode_result(lon=129.0105, lat=35.0975)
+    assert res.region_1depth == "부산"
+    assert res.region_2depth == "사하구"
+    assert res.region_3depth == "감천동"
+
+
+def test_naver_reverse_geocode_mountain_parcel_prefix() -> None:
+    page = parse_naver_reverse_geocode(
+        {
+            "status": {"code": 0, "name": "ok", "message": "done"},
+            "results": [
+                {
+                    "name": "addr",
+                    "code": {"id": "1"},
+                    "region": {
+                        "area1": {"name": "부산광역시"},
+                        "area2": {"name": "사하구"},
+                        "area3": {"name": "감천동"},
+                        "area4": {"name": ""},
+                    },
+                    "land": {"type": "2", "name": "", "number1": "10", "number2": "13"},
+                }
+            ],
+        }
+    )
+    assert page.results[0].formatted_address() == "부산광역시 사하구 감천동 산10-13"
+
+
+def test_redact_handles_percent_encoded_secrets() -> None:
+    secret = "KEY+with/special=chars"
+    text = (
+        f"raw={secret} "
+        "quote=KEY%2Bwith%2Fspecial%3Dchars "
+        "plus=KEY%2Bwith%2Fspecial%3Dchars"
+    )
+    cleaned = redact(text, (secret,))
+    assert secret not in cleaned
+    assert "%2B" not in cleaned
+    assert "%2F" not in cleaned
+    assert cleaned.count("<REDACTED>") == 3

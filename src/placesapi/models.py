@@ -1,8 +1,9 @@
 """provider를 가로지르는 공통 모델(얇은 통합 계층).
 
 각 provider 응답 모델(:mod:`placesapi.kakao`, :mod:`placesapi.naver`, :mod:`placesapi.google`)은
-``to_place()``/``to_geocode_result()``로 이 모델을 만든다. 공통 모델은 provider 차이를 숨기지
-않는다 — 원문 행은 ``raw``에, provider 고유 값은 provider 모델에 그대로 있다.
+``to_place()``/``to_geocode_result()``/``to_reverse_geocode_result()``로 이 모델을 만든다.
+공통 모델은 provider 차이를 숨기지 않는다 — 원문 행은 ``raw``에, provider 고유 값은 provider
+모델에 그대로 있다.
 
 provider별로 의미가 다른 칸:
 
@@ -12,6 +13,8 @@ provider별로 의미가 다른 칸:
 - ``name``: 네이버 지역 검색 제목의 ``<b>`` 강조 태그와 HTML 엔터티를 푼 값. 원문은
   ``NaverLocalItem.title``/``raw["title"]``에 남는다.
 - ``lon``/``lat``: 모두 WGS84 도. 네이버 ``mapx``/``mapy``는 :mod:`placesapi.coords`로 변환한다.
+  :class:`ReverseGeocodeResult`에서는 카카오·NCP가 응답에 좌표를 돌려주지 않아 요청 좌표를
+  그대로 싣고, 구글은 매칭된 ``geometry.location`` 좌표를 싣는다.
 """
 
 from __future__ import annotations
