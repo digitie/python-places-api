@@ -122,7 +122,7 @@
 | `coordinate` | `coordinate` | O | `(경도, 위도)` → `"lon,lat"` |
 | `filter` | `filter` | O | `HCODE@...;BCODE@...` |
 | `language` | `language` | O | `kor` / `eng` |
-| `page` | `page` | O | |
+| `page` | `page` | O | 1~10000 |
 | `count` | `count` | O | 1~100 |
 
 응답 → `NaverGeocodePage(status, total_count, page, count, addresses, error_message)`.
@@ -168,8 +168,8 @@ HTTP 200이어도 `status`가 `INVALID_REQUEST`면 `PlacesApiBadRequestError`, `
 `RESOURCE_EXHAUSTED`/429는 `PlacesApiRateLimitError`.
 
 - **Google Nearby Search** (`search_nearby(latitude, longitude, radius, ...)`):
-  `POST /v1/places:searchNearby` (`radius` (0, 50000]m, `max_result_count` 1~20) → `GoogleNearbySearchPage`.
-- **Google Place Details** (`get_place(place_id, *, field_mask=DEFAULT_PLACE_DETAIL_FIELD_MASK, ...)`):
-  `GET /v1/places/{place_id}` → `GooglePlace` (`places/` 접두사는 자동 제거).
-- **Google Reverse Geocoding** (`reverse_geocode_page(lon, lat, ...)` / 통합 `reverse_geocode(lon, lat)`):
-  `GET https://maps.googleapis.com/maps/api/geocode/json` (`X-Goog-Api-Key` 헤더 전용, 쿼리에 키 미포함) → `GoogleGeocodePage`.
+  `POST /v1/places:searchNearby` (위치 인자 순서 `(latitude, longitude, radius)` 주의; `latitude` -90~90, `longitude` -180~180, `radius` (0, 50000]m, `max_result_count` 1~20, `included_types`/`excluded_types`/`included_primary_types`/`excluded_primary_types`는 문자열이 아닌 시퀀스, `rank_preference`는 `"POPULARITY"`/`"DISTANCE"`) → `GoogleNearbySearchPage`.
+- **Google Place Details** (`get_place(place_id, *, field_mask=DEFAULT_PLACE_DETAIL_FIELD_MASK, language_code=None, region_code=None)`):
+  `GET /v1/places/{place_id}` → `GooglePlace` (`places/` 접두사는 자동 제거, `[A-Za-z0-9_-]+` 허용 목록으로 검증).
+- **Google Reverse Geocoding** (`reverse_geocode_page(lon, lat, *, language=None, result_type=None, location_type=None)` / 통합 `reverse_geocode(lon, lat, *, language="ko")`):
+  `GET https://maps.googleapis.com/maps/api/geocode/json` (`httpx.Auth`가 요청 직전에 `key` 쿼리를 붙이고 오류·`url`에서 마스킹; `REQUEST_DENIED`→`PlacesApiAuthError`, `OVER_QUERY_LIMIT`/`OVER_DAILY_LIMIT`→`PlacesApiRateLimitError`, `UNKNOWN_ERROR`→`PlacesApiServerError`) → `GoogleGeocodePage`.

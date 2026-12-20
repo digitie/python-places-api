@@ -1,9 +1,17 @@
-"""Google Places API (New) — Text Search.
+"""Google Places API (New) 및 Maps Geocoding API 클라이언트.
 
-- 엔드포인트: ``POST https://places.googleapis.com/v1/places:searchText``.
-- 인증: ``X-Goog-Api-Key`` 헤더. **field mask**(``X-Goog-FieldMask``)가 필수이며, 요청한 필드가
-  과금 SKU를 정한다(예: ``places.id``만 = Essentials IDs Only, ``displayName``/``formattedAddress``/
-  ``location`` = Pro, 전화·웹사이트 = Enterprise). 그래서 기본 mask는 작게 두고 소비자가 고른다.
+- Places (New) 엔드포인트:
+  - ``POST https://places.googleapis.com/v1/places:searchText`` (Text Search)
+  - ``POST https://places.googleapis.com/v1/places:searchNearby`` (Nearby Search)
+  - ``GET https://places.googleapis.com/v1/places/{place_id}`` (Place Details)
+- Places 인증: ``X-Goog-Api-Key`` 헤더. **field mask**(``X-Goog-FieldMask``)가 필수이며, 요청한
+  필드가 과금 SKU를 정한다(예: ``places.id``만 = Essentials IDs Only, ``displayName``/
+  ``formattedAddress``/``location`` = Pro, 전화·웹사이트 = Enterprise). 그래서 기본 mask는 작게
+  두고 소비자가 고른다.
+- 역지오코딩 엔드포인트: ``GET https://maps.googleapis.com/maps/api/geocode/json``.
+  레거시 Maps Geocoding v3는 헤더 단독 인증을 받지 않으므로 ``httpx.Auth``
+  (:class:`_SecretQueryAuth`)가 요청 직전에 ``key`` 쿼리를 붙이고, 오류 메시지·``url``에서
+  원문 및 percent-encoded 키를 마스킹한다.
 - 페이지: ``pageSize`` 1~20, 다음 쪽은 ``nextPageToken``(mask에 ``nextPageToken``을 넣어야 온다).
 - 결과가 0건이면 원천이 ``places`` 키 자체를 빼고 ``{}``를 준다 — 빈 목록으로 읽는다.
 - 원천은 **값이 없는 필드를 응답에서 뺀다**(전화번호 없는 장소는 ``nationalPhoneNumber`` 키가 없음).
@@ -14,6 +22,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
@@ -22,9 +31,20 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import _fields as f
 from ._drift import RowSchema, SchemaDriftMode, check_schema_drift, validate_schema_drift_mode
-from ._http import HttpTransport, raise_body_error, require_key
+from ._http import (
+    HttpTransport,
+    _SecretQueryAuth,
+    raise_body_error,
+    redact,
+    require_key,
+    validate_finite_float,
+    validate_int_range,
+    validate_wgs84,
+)
 from .exceptions import (
+    PlacesApiAuthError,
     PlacesApiBadRequestError,
+    PlacesApiError,
     PlacesApiInvalidParameterError,
     PlacesApiParseError,
     PlacesApiRateLimitError,
@@ -41,6 +61,8 @@ PLACE_DETAIL_PATH_PREFIX = "/v1/places/"
 REVERSE_GEOCODE_PATH = "/maps/api/geocode/json"
 
 GoogleRankPreference = Literal["POPULARITY", "DISTANCE"]
+
+_PLACE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 #: 기본 field mask — Text/Nearby Search Pro SKU 범위(전화·웹사이트 등 Enterprise 필드 제외).
 DEFAULT_FIELD_MASK: tuple[str, ...] = (
@@ -154,7 +176,17 @@ _GEOCODE_RESULT = RowSchema(
         "types": ("types",),
     },
     optional=frozenset({"place_id", "address_components", "types"}),
-    verified=False,
+)
+_GEOCODE_GEOMETRY = RowSchema(
+    {
+        "location": ("location",),
+    }
+)
+_GEOCODE_LOCATION = RowSchema(
+    {
+        "lat": ("lat",),
+        "lng": ("lng",),
+    }
 )
 
 
@@ -207,6 +239,33 @@ class GoogleNearbySearchPage(BaseModel):
     places: tuple[GooglePlace, ...]
 
 
+def _extract_google_regions(
+    components: Sequence[Mapping[str, Any]],
+) -> tuple[str | None, str | None, str | None]:
+    by_type: dict[str, str] = {}
+    for comp in components:
+        long_name = comp.get("long_name")
+        types = comp.get("types")
+        if not isinstance(long_name, str) or not long_name.strip() or not isinstance(types, list):
+            continue
+        for t in types:
+            if isinstance(t, str) and t not in by_type:
+                by_type[t] = long_name.strip()
+    r1 = by_type.get("administrative_area_level_1")
+    r2: str | None = None
+    r3: str | None = None
+    if "locality" in by_type:
+        r2 = by_type["locality"]
+        r3 = by_type.get("sublocality_level_1") or by_type.get("sublocality_level_2")
+    elif "sublocality_level_1" in by_type:
+        r2 = by_type["sublocality_level_1"]
+        r3 = by_type.get("sublocality_level_2") or by_type.get("sublocality_level_3")
+    elif "administrative_area_level_2" in by_type:
+        r2 = by_type["administrative_area_level_2"]
+        r3 = by_type.get("sublocality_level_1") or by_type.get("sublocality_level_2")
+    return r1, r2, r3
+
+
 class GoogleGeocodeResult(BaseModel):
     """Google Geocoding API(역지오코딩) 결과 한 건."""
 
@@ -221,10 +280,14 @@ class GoogleGeocodeResult(BaseModel):
     raw: dict[str, Any] = Field(repr=False)
 
     def to_reverse_geocode_result(self) -> ReverseGeocodeResult:
+        r1, r2, r3 = _extract_google_regions(self.address_components)
         return ReverseGeocodeResult(
             provider="google",
             address=self.formatted_address,
             formatted_address=self.formatted_address,
+            region_1depth=r1,
+            region_2depth=r2,
+            region_3depth=r3,
             lon=self.longitude,
             lat=self.latitude,
             raw=self.raw,
@@ -240,25 +303,44 @@ class GoogleGeocodePage(BaseModel):
 
 
 def _google_error(body: Any) -> tuple[str | None, str | None, bool]:
-    if not isinstance(body, dict) or not isinstance(body.get("error"), dict):
+    if not isinstance(body, dict):
         return None, None, False
-    error = body["error"]
-    status = error.get("status")
-    message = error.get("message")
-    reasons = [
-        str(detail.get("reason"))
-        for detail in error.get("details") or []
-        if isinstance(detail, dict) and detail.get("reason")
-    ]
-    text = str(message) if message is not None else ""
-    if reasons:
-        text = f"{text} (reason: {', '.join(reasons)})".strip()
-    status_text = str(status) if status is not None else None
-    return status_text, text or None, status_text == "RESOURCE_EXHAUSTED"
+    if isinstance(body.get("error"), dict):
+        error = body["error"]
+        status = error.get("status")
+        message = error.get("message")
+        reasons = [
+            str(detail.get("reason"))
+            for detail in error.get("details") or []
+            if isinstance(detail, dict) and detail.get("reason")
+        ]
+        text = str(message) if message is not None else ""
+        if reasons:
+            text = f"{text} (reason: {', '.join(reasons)})".strip()
+        status_text = str(status) if status is not None else None
+        return status_text, text or None, status_text == "RESOURCE_EXHAUSTED"
+    if "status" in body:
+        status = body.get("status")
+        message = body.get("error_message")
+        status_text = str(status) if status is not None else None
+        quota = status_text in {"OVER_QUERY_LIMIT", "OVER_DAILY_LIMIT"}
+        return status_text, (str(message) if message is not None else None), quota
+    return None, None, False
+
+
+def _normalize_type_list(name: str, values: Sequence[str] | None) -> list[str] | None:
+    if values is None:
+        return None
+    if isinstance(values, (str, bytes)):
+        raise PlacesApiInvalidParameterError(
+            f"{name} must be a sequence of strings, not {type(values).__name__}",
+            provider=PROVIDER,
+        )
+    return list(values)
 
 
 class GooglePlacesClient:
-    """Google Places API (New) 클라이언트(Text Search)."""
+    """Google Places API (New) 및 Maps Geocoding 클라이언트."""
 
     provider = PROVIDER
 
@@ -274,15 +356,15 @@ class GooglePlacesClient:
         base_url: str = DEFAULT_BASE_URL,
         geocode_base_url: str = DEFAULT_GEOCODE_BASE_URL,
     ) -> None:
-        self._key = require_key(api_key, name="api_key", provider=PROVIDER)
+        key = require_key(api_key, name="api_key", provider=PROVIDER)
         self.schema_drift = validate_schema_drift_mode(schema_drift)
         self._base_url = base_url.rstrip("/")
         self._geocode_base_url = geocode_base_url.rstrip("/")
-        self._secrets = (self._key,)
+        self._geocode_auth = _SecretQueryAuth("key", key)
         self._http = HttpTransport(
             provider=PROVIDER,
-            secrets=self._secrets,
-            auth_headers={"X-Goog-Api-Key": self._key},
+            secrets=(key,),
+            auth_headers={"X-Goog-Api-Key": key},
             extract_error=_google_error,
             http_client=http_client,
             timeout=timeout,
@@ -320,10 +402,7 @@ class GooglePlacesClient:
         (``rankPreference``, ``openNow``, ``minRating`` 등)를 원천 이름 그대로 싣는다."""
         if not text_query or not text_query.strip():
             raise PlacesApiInvalidParameterError("text_query is required", provider=PROVIDER)
-        if page_size is not None and not (1 <= page_size <= 20):
-            raise PlacesApiInvalidParameterError(
-                f"page_size must be between 1 and 20, got {page_size}", provider=PROVIDER
-            )
+        validate_int_range(PROVIDER, "page_size", page_size, 1, 20)
         paths = normalize_field_mask(field_mask)
         body: dict[str, Any] = dict(extra_body or {})
         body["textQuery"] = text_query
@@ -368,16 +447,15 @@ class GooglePlacesClient:
         rank_preference: GoogleRankPreference | None = None,
         extra_body: Mapping[str, Any] | None = None,
     ) -> GoogleNearbySearchPage:
-        """``places:searchNearby``. ``radius``는 (0, 50000]m, ``max_result_count``는 1~20."""
-        if not (0 < radius <= 50000):
-            raise PlacesApiInvalidParameterError(
-                f"radius must be in (0, 50000], got {radius}", provider=PROVIDER
-            )
-        if max_result_count is not None and not (1 <= max_result_count <= 20):
-            raise PlacesApiInvalidParameterError(
-                f"max_result_count must be between 1 and 20, got {max_result_count}",
-                provider=PROVIDER,
-            )
+        """``places:searchNearby``. 위치 인자 순서는 ``(latitude, longitude, radius)``이며,
+        ``radius``는 (0, 50000]m, ``max_result_count``는 1~20이다."""
+        validate_wgs84(
+            PROVIDER, longitude, latitude, lon_name="longitude", lat_name="latitude"
+        )
+        validate_finite_float(
+            PROVIDER, "radius", radius, low=0.0, high=50000.0, exclusive_low=True
+        )
+        validate_int_range(PROVIDER, "max_result_count", max_result_count, 1, 20)
         paths = normalize_field_mask(field_mask)
         body: dict[str, Any] = dict(extra_body or {})
         body["locationRestriction"] = {
@@ -387,15 +465,15 @@ class GooglePlacesClient:
             }
         }
         for key, value in (
-            ("includedTypes", list(included_types) if included_types is not None else None),
-            ("excludedTypes", list(excluded_types) if excluded_types is not None else None),
+            ("includedTypes", _normalize_type_list("included_types", included_types)),
+            ("excludedTypes", _normalize_type_list("excluded_types", excluded_types)),
             (
                 "includedPrimaryTypes",
-                list(included_primary_types) if included_primary_types is not None else None,
+                _normalize_type_list("included_primary_types", included_primary_types),
             ),
             (
                 "excludedPrimaryTypes",
-                list(excluded_primary_types) if excluded_primary_types is not None else None,
+                _normalize_type_list("excluded_primary_types", excluded_primary_types),
             ),
             ("maxResultCount", max_result_count),
             ("languageCode", language_code),
@@ -429,10 +507,10 @@ class GooglePlacesClient:
 
         ``place_id``에 ``places/`` 접두사가 있으면 자동으로 떼고 검증한다.
         """
-        cleaned = place_id.strip()
+        cleaned = place_id.strip() if isinstance(place_id, str) else ""
         if cleaned.startswith("places/"):
             cleaned = cleaned[len("places/") :]
-        if not cleaned or "/" in cleaned or ".." in cleaned or any(c.isspace() for c in cleaned):
+        if not _PLACE_ID_RE.fullmatch(cleaned):
             raise PlacesApiInvalidParameterError(
                 f"invalid place_id: {place_id!r}", provider=PROVIDER
             )
@@ -458,8 +536,10 @@ class GooglePlacesClient:
     ) -> GoogleGeocodePage:
         """Google Maps Geocoding API 역지오코딩(``/maps/api/geocode/json``).
 
-        키는 쿼리가 아니라 ``X-Goog-Api-Key`` 헤더로만 보낸다.
+        레거시 엔드포인트 요구사항에 따라 :class:`_SecretQueryAuth`가 요청 직전에 ``key``
+        쿼리를 붙이고, 오류 메시지·``url``에서는 키를 마스킹한다.
         """
+        validate_wgs84(PROVIDER, lon, lat)
         params: dict[str, Any] = {
             "latlng": f"{lat},{lon}",
             "language": language,
@@ -470,11 +550,10 @@ class GooglePlacesClient:
             "GET",
             self._geocode_base_url + REVERSE_GEOCODE_PATH,
             params=params,
-            check_body=lambda body: _check_geocode_status(body, secrets=self._secrets),
+            check_body=_check_geocode_status,
+            auth=self._geocode_auth,
         )
-        return parse_reverse_geocode_response(
-            payload, schema_drift=self.schema_drift, secrets=self._secrets
-        )
+        return parse_reverse_geocode_response(payload, schema_drift=self.schema_drift)
 
     async def search_places(
         self, query: str, *, limit: int = 20, language_code: str | None = "ko"
@@ -602,27 +681,28 @@ def parse_place_detail_response(
     return _parse_place_row(body, where=where, need_lat=need_lat, need_lon=need_lon)
 
 
-def _check_geocode_status(body: dict[str, Any], *, secrets: tuple[str, ...] = ()) -> None:
+def _check_geocode_status(body: dict[str, Any]) -> PlacesApiError | None:
     where = "google:maps/api/geocode/json"
     env_kw = {"provider": PROVIDER, "where": where}
     status = f.text(body, ("status",), **env_kw)
     if status is None:
-        raise PlacesApiParseError(f"{where}: response has no status", provider=PROVIDER)
+        return PlacesApiParseError(f"{where}: response has no status", provider=PROVIDER)
     if status in ("OK", "ZERO_RESULTS"):
-        return
+        return None
     error_message = f.text(body, ("error_message",), **env_kw)
-    error_type: type[PlacesApiBadRequestError | PlacesApiRateLimitError | PlacesApiServerError]
-    if status == "OVER_QUERY_LIMIT":
+    error_type: type[PlacesApiError]
+    if status == "REQUEST_DENIED":
+        error_type = PlacesApiAuthError
+    elif status in ("OVER_QUERY_LIMIT", "OVER_DAILY_LIMIT"):
         error_type = PlacesApiRateLimitError
     elif status == "UNKNOWN_ERROR":
         error_type = PlacesApiServerError
     else:
         error_type = PlacesApiBadRequestError
-    raise raise_body_error(
+    return raise_body_error(
         error_type,
         f"{PROVIDER} geocode status {status}: {error_message or '-'}",
         provider=PROVIDER,
-        secrets=secrets,
         code=status,
         http_status=200,
     )
@@ -635,11 +715,21 @@ def parse_reverse_geocode_response(
     secrets: tuple[str, ...] = (),
 ) -> GoogleGeocodePage:
     where = "google:maps/api/geocode/json"
-    _check_geocode_status(body, secrets=secrets)
+    body_error = _check_geocode_status(body)
+    if body_error is not None:
+        if secrets:
+            body_error.message = redact(body_error.message, secrets)
+            body_error.args = (body_error.message,)
+            if body_error.code is not None:
+                body_error.code = redact(body_error.code, secrets)
+        del body, secrets
+        raise body_error
     env_kw = {"provider": PROVIDER, "where": where}
     status = f.text(body, ("status",), **env_kw) or "OK"
     error_message = f.text(body, ("error_message",), **env_kw)
-    rows = f.require_rows(body, "results", provider=PROVIDER, where=where, allow_absent=True)
+    rows = f.require_rows(
+        body, "results", provider=PROVIDER, where=where, allow_absent=(status == "ZERO_RESULTS")
+    )
     check_schema_drift(
         rows,
         _GEOCODE_RESULT,
@@ -649,15 +739,42 @@ def parse_reverse_geocode_response(
     )
     kw = {"provider": PROVIDER, "where": f"{where} results"}
     s = _GEOCODE_RESULT
-    results: list[GoogleGeocodeResult] = []
+    geom_rows: list[dict[str, Any]] = []
+    loc_rows: list[dict[str, Any]] = []
+    parsed_geo: list[tuple[dict[str, Any], dict[str, Any] | None]] = []
     for row in rows:
         geom = f.mapping(row, s["geometry"], **kw)
-        lat = lon = None
+        loc: dict[str, Any] | None = None
         if geom is not None:
+            geom_rows.append(geom)
             loc = f.mapping(geom, ("location",), **kw)
             if loc is not None:
-                lat = f.number(loc, ("lat",), **kw)
-                lon = f.number(loc, ("lng",), **kw)
+                loc_rows.append(loc)
+        parsed_geo.append((row, loc))
+    check_schema_drift(
+        geom_rows,
+        _GEOCODE_GEOMETRY,
+        endpoint=f"{where} results.geometry",
+        provider=PROVIDER,
+        mode=schema_drift,
+    )
+    check_schema_drift(
+        loc_rows,
+        _GEOCODE_LOCATION,
+        endpoint=f"{where} results.geometry.location",
+        provider=PROVIDER,
+        mode=schema_drift,
+    )
+    results: list[GoogleGeocodeResult] = []
+    for row, loc in parsed_geo:
+        lat = lon = None
+        if loc is not None:
+            lat = f.number(loc, ("lat",), **kw)
+            lon = f.number(loc, ("lng",), **kw)
+            if lat is None or lon is None:
+                raise PlacesApiParseError(
+                    f"{where} results: location without lat/lng", provider=PROVIDER
+                )
         results.append(
             GoogleGeocodeResult(
                 place_id=f.text(row, s["place_id"], **kw),

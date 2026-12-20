@@ -46,26 +46,41 @@ def _frame_reprs(exc: BaseException) -> list[str]:
 
 def _clients(
     http: httpx.AsyncClient,
+    *,
+    key: str = KEY,
+    secret2: str = SECRET2,
 ) -> list[tuple[tuple[str, ...], Callable[[], Awaitable[Any]]]]:
     """(그 클라이언트의 비밀들, 호출) 목록."""
-    kakao = KakaoLocalClient(KEY, http_client=http)
-    naver = NaverLocalSearchClient(KEY, SECRET2, http_client=http)
-    ncp = NaverCloudGeocodeClient(KEY, SECRET2, http_client=http)
-    google = GooglePlacesClient(KEY, http_client=http)
+    kakao = KakaoLocalClient(key, http_client=http)
+    naver = NaverLocalSearchClient(key, secret2, http_client=http)
+    ncp = NaverCloudGeocodeClient(key, secret2, http_client=http)
+    google = GooglePlacesClient(key, http_client=http)
     return [
-        ((KEY,), lambda: kakao.search_keyword("x")),
-        ((KEY, SECRET2), lambda: naver.search("x")),
-        ((KEY, SECRET2), lambda: ncp.geocode_page("x")),
-        ((KEY,), lambda: google.text_search("x")),
+        ((key,), lambda: kakao.search_keyword("x")),
+        ((key,), lambda: kakao.search_category("CE7", x=129.01, y=35.09)),
+        ((key,), lambda: kakao.coord_to_address(129.01, 35.09)),
+        ((key,), lambda: kakao.coord_to_region(129.01, 35.09)),
+        ((key, secret2), lambda: naver.search("x")),
+        ((key, secret2), lambda: ncp.geocode_page("x")),
+        ((key, secret2), lambda: ncp.reverse_geocode_page(129.01, 35.09)),
+        ((key,), lambda: google.text_search("x")),
+        ((key,), lambda: google.search_nearby(35.09, 129.01, 500.0)),
+        ((key,), lambda: google.get_place("ChIJtest1")),
+        ((key,), lambda: google.reverse_geocode_page(129.01, 35.09)),
     ]
 
 
 def _assert_no_key(exc: BaseException, secrets: tuple[str, ...]) -> None:
+    import urllib.parse
+
     assert exc.__context__ is None
     assert exc.__cause__ is None
     for text in (repr(exc), str(exc), repr(exc.__context__), *_frame_reprs(exc)):
         for secret in secrets:
             assert secret not in text, text
+            encoded = urllib.parse.quote(secret, safe="")
+            if encoded != secret:
+                assert encoded not in text, text
 
 
 @pytest.mark.parametrize(
@@ -100,6 +115,54 @@ async def test_status_errors_hide_keys_in_chain_and_frames() -> None:
             with pytest.raises(PlacesApiError) as info:
                 await call()
             _assert_no_key(info.value, secrets)
+
+
+async def test_http_200_body_errors_hide_keys_in_chain_and_frames() -> None:
+    special_key = "SUPER+secret/key=0123456789"
+    special_sec2 = "SECOND+secret/9876543210="
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/maps/api/geocode/json":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "REQUEST_DENIED",
+                    "error_message": f"denied for {special_key} url={request.url}",
+                },
+            )
+        if path == "/map-geocode/v2/geocode":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "INVALID_REQUEST",
+                    "errorMessage": f"echo {special_key} {special_sec2}",
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "status": {
+                    "code": 100,
+                    "name": "invalid",
+                    "message": f"echo {special_key} {special_sec2}",
+                }
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        ncp = NaverCloudGeocodeClient(special_key, special_sec2, http_client=http)
+        google = GooglePlacesClient(special_key, http_client=http)
+        calls: list[tuple[tuple[str, ...], Callable[[], Awaitable[Any]]]] = [
+            ((special_key, special_sec2), lambda: ncp.geocode_page("x")),
+            ((special_key, special_sec2), lambda: ncp.reverse_geocode_page(129.01, 35.09)),
+            ((special_key,), lambda: google.reverse_geocode_page(129.01, 35.09)),
+        ]
+        for secrets, call in calls:
+            with pytest.raises(PlacesApiError) as info:
+                await call()
+            _assert_no_key(info.value, secrets)
+            assert info.value.url is not None
 
 
 @pytest.mark.parametrize("cls", [getattr(placesapi, n) for n in placesapi.__all__

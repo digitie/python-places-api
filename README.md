@@ -84,6 +84,9 @@ asyncio.run(main())
 | `raw` | 원문 행 | |
 
 `GeocodeResult`는 `provider`(`"kakao"`/`"naver_cloud"`), `address`, `road_address`, `jibun_address`, `lon`, `lat`, `raw`.
+`ReverseGeocodeResult`는 `provider`(`"kakao"`/`"naver_cloud"`/`"google"`), `address`, `road_address`, `jibun_address`,
+`formatted_address`(구글), `region_1depth`/`region_2depth`/`region_3depth`, `lon`, `lat`, `raw`(카카오·NCP는 요청 좌표를
+그대로 싣고, 구글은 매칭된 `geometry.location` 좌표를 싣습니다).
 provider 고유 값(카카오 `category_group_code`·`b_code`, 네이버 `coord_system`·`address_elements`, 구글 `types` 등)은
 provider 모델에 그대로 있습니다.
 
@@ -132,10 +135,13 @@ PlacesApiError
 잠시 뒤 다시 부를 만한 예외 튜플입니다. 재시도는 기본 꺼짐(`max_retries=0`) — 호출 수가 과금·쿼터라
 소비자가 정합니다. 켜면 한도·5xx·네트워크 오류만 지수 대기로 다시 부르고 `Retry-After`를 따릅니다.
 
-키는 헤더로만 보내고(URL에 없음), 오류 메시지·`code`·`url`에서 키 문자열을 `<REDACTED>`로 바꿉니다.
-클라이언트 `repr`에도 키가 없습니다. 키 헤더는 `httpx.Auth`가 요청 직전에 붙이므로 라이브러리 frame의 지역 변수에
-평문 헤더 dict가 없고(오류 수집기가 traceback 지역 변수를 repr해도 안전), 타입 예외는 `__context__`/`__cause__`가
-None이라 httpx 예외(요청 헤더를 품은 `.request`)가 예외 사슬로 새지 않습니다. 모든 예외는 pickle됩니다(다중 프로세스 작업자).
+기본은 키를 헤더로만 보내고(URL에 없음), 레거시 쿼리 인증이 필요한 Google Maps Geocoding v3도
+`httpx.Auth`가 요청 직전에만 `key` 쿼리를 붙입니다. 오류 메시지·`code`·`url`에서 원문 및
+percent-encoded 키 문자열을 `<REDACTED>`로 바꿉니다. 클라이언트 `repr`에도 키가 없습니다.
+키 인증 객체가 요청 직전에 붙이므로 라이브러리 frame의 지역 변수에 평문 키 dict·tuple이 없고
+(오류 수집기가 traceback 지역 변수를 repr해도 안전), HTTP 200 본문 오류도 본문 지역 변수를 지우고
+올립니다. 타입 예외는 `__context__`/`__cause__`가 None이라 httpx 예외(요청 헤더/URL을 품은 `.request`)가
+예외 사슬로 새지 않습니다. 모든 예외는 pickle됩니다(다중 프로세스 작업자).
 
 ## 형식 변경 감지
 
@@ -162,11 +168,18 @@ None이라 httpx 예외(요청 헤더를 품은 `.request`)가 예외 사슬로 
 
 | 엔드포인트 | 상태 | 근거 |
 |---|---|---|
-| 카카오 키워드 검색(문서·meta) | 검증 | 2026-12-02 n150 live, `1d74562` |
-| 카카오 주소 검색(문서·meta·중첩 주소) | 검증 | 2026-12-02 n150 live, `1d74562` |
-| 네이버 지역 검색(envelope·항목) | 검증 | 2026-12-02 n150 live, `1d74562` — `mapx`/`mapy`는 `wgs84_e7` 형식 확인 |
-| 구글 Text Search(기본 mask 핵심 필드) | 검증 | 2026-12-02 n150 live, `1d74562` |
-| NCP Geocoding(meta·주소) | **미검증** | 같은 날 live에서 키가 401 errorCode 200(`naveropenapi`·`maps` 도메인 모두)이라 실응답을 뜨지 못함. live 시험은 이 응답이면 건너뜀 |
+| 카카오 키워드 검색(문서·meta) | 검증 | 2026-12-02 / 2026-12-20 live |
+| 카카오 카테고리 검색(문서·meta) | 검증 | 2026-12-20 live |
+| 카카오 주소 검색(문서·meta·중첩 주소) | 검증 | 2026-12-02 / 2026-12-20 live |
+| 카카오 좌표 → 주소(문서·meta·중첩 주소) | 검증 | 2026-12-20 live |
+| 카카오 좌표 → 행정구역(문서·meta) | 검증 | 2026-12-20 live |
+| 네이버 지역 검색(envelope·항목) | 검증 | 2026-12-02 / 2026-12-20 live — `mapx`/`mapy`는 `wgs84_e7` 형식 확인 |
+| 구글 Text Search(기본 mask 핵심 필드) | 검증 | 2026-12-02 / 2026-12-20 live |
+| 구글 Nearby Search(기본 mask 핵심 필드) | 검증 | 2026-12-20 live |
+| 구글 Place Details(기본 mask 핵심 필드) | 검증 | 2026-12-20 live |
+| 구글 Reverse Geocoding(결과·geometry·location) | 검증 | 2026-12-20 live |
+| NCP Geocoding(meta·주소) | **미검증** | live에서 키가 401 errorCode 200이라 실응답을 뜨지 못함. live 시험은 이 응답이면 건너뜀 |
+| NCP Reverse Geocoding(결과·region·land) | **미검증** | 같은 이유로 실응답을 뜨지 못함. live 시험은 401/403이면 건너뜀 |
 
 ## 이용 약관 메모
 
