@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- Python 기준을 3.12로 올렸다(`requires-python >=3.12`). 쓰는 앱이 모두 3.12다. CI도 3.12 하나로 돌린다. 공개 API와 해석 결과는 그대로다.
+
 ### 추가
 
 - 공통 역지오코딩 모델 `ReverseGeocodeResult`와 `ReverseGeocoder` 프로토콜(`reverse_geocode(lon, lat)`).
